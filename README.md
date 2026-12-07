@@ -12,6 +12,21 @@ Randomizes your **KovaaK's sensitivity (cm/360)** at a set interval by changing 
 
 ---
 
+## Requirements
+
+- Windows 10 or 11, x64
+- A supported Logitech or Pulsar mouse (see below), connected by cable or through its receiver
+- KovaaK's running on DirectX 11 (default) for the in-game overlay
+- G HUB / Pulsar software closed while the app is running
+
+No installation, driver or administrator rights required.
+
+## Installation
+
+Download the latest archive from [Releases](../../releases), extract it and run `KvkSensRandomizer.exe`. The overlay DLL must stay in the same folder. The executable is not code-signed, so SmartScreen may show a warning on first launch (see [Antivirus and false positives](#antivirus-and-false-positives)).
+
+---
+
 ## Supported mice
 
 There is no universal protocol: every brand talks to its mice in its own way. Supported so far:
@@ -44,41 +59,39 @@ KovaaK's keeps using the DPI you entered in its settings, so the in-game cm/360 
 
 ## Usage
 
-Close **G HUB** and the **Pulsar software** first, otherwise they push their own settings over ours.
+Set your base sensitivity (or let the app read it from KovaaK's), choose a variation and an interval, then start a session. Close G HUB and the Pulsar software beforehand, as they overwrite the mouse settings.
 
-1. **Mouse**: detected at startup (*Search* to retry). The selected mouse is read automatically: DPI, battery, supported DPI values.
-2. **Base**: your KovaaK's sensitivity, e.g. 40 cm/360 at 1600 DPI.
-   - **Sync base with KovaaK's settings** (on by default): the app finds `PrimaryUserSettings.json` in your Steam libraries and reads your sensitivity, DPI and sensitivity scale from it. Use **Browse...** if it is not found.
-   - Every sensitivity scale works (cm/360, Valorant, CS...): the app uses the scale's `IncrementFormula` from `FovSensConfig.json`.
-   - The settings folder is watched for changes (`ReadDirectoryChangesW`, no polling), so changing your sensitivity in game updates the base without alt-tabbing. During a session, a new pick is made right away from the new base.
-3. **Variation**:
-   - **Variation**: ± X cm/360 around the base (base 40, ±5 → 35 to 45 cm/360).
-   - **Percent**: ± X % around the base (base 40, ±10 % → 36 to 44 cm/360).
-   - **Min. change**: minimum gap between two consecutive picks (1 cm/360 by default, 0 to disable), so every change is noticeable.
-4. **Every N minutes**: interval between changes (10 by default).
-5. **Start / Stop** (or **Ctrl+Shift+F9**, works in game): the first change is applied immediately, then one per interval. **Stop** sets the mouse back to the base DPI. Closing the window during a session does the same.
-6. **Only while KovaaK's is running** (on by default): the session only runs while KovaaK's is open. When the game closes, the mouse goes back to the base DPI and the app waits for the next launch.
-7. **Change now**: forces a change immediately and restarts the countdown.
+### Settings
 
-Every change is written to the log with the time, the target, the applied DPI and the actual cm/360 after rounding.
+| Setting | Default | Description |
+|---|---|---|
+| Sync base with KovaaK's settings | on | Reads the sensitivity, DPI and sensitivity scale from `PrimaryUserSettings.json`, located automatically through the Steam libraries (*Browse...* otherwise). Any KovaaK's scale is supported through its `IncrementFormula` in `FovSensConfig.json`. The folder is watched for changes, so in-game edits are picked up immediately. |
+| Base | 40 cm/360 @ 1600 DPI | Base sensitivity when sync is off. Must match KovaaK's. |
+| Variation | ±5 cm/360 | Range of the random picks around the base. |
+| Percent | ±10 % | Alternative to *Variation*, relative to the base. |
+| Min. change | 1 cm/360 | Minimum gap between two consecutive picks (0 disables it). |
+| Every | 10 min | Interval between changes. |
+| Only while KovaaK's is running | on | Runs the session only while the game is open; the base DPI is restored when it closes. |
+
+The range always follows the base: if the base changes during a session, a new pick is made immediately.
+
+### Controls
+
+| Control | Hotkey | Action |
+|---|---|---|
+| Start / Stop | Ctrl+Shift+F9 | Starts the session (first change applied immediately) or stops it and restores the base DPI. Closing the window also restores it. |
+| Change now | — | Forces a new pick and restarts the countdown. |
+| Show in KovaaK's | Ctrl+Shift+O | Shows or hides the in-game overlay. |
+
+Every change is logged with the target, the applied DPI and the resulting cm/360 after rounding to the mouse's DPI step. Settings are saved to `%APPDATA%\KvkSensRandomizer\settings.ini`.
 
 ### In-game overlay
 
-- **Show in KovaaK's** turns it on, **Ctrl+Shift+O** shows/hides it at any time.
-- Choose what to display (next change, cm/360, DPI, base), the screen corner and the text size. Settings are saved.
-- A few seconds after KovaaK's starts, the app loads `KvkSensRandomizer_overlay.dll` into the game. The DLL hooks `IDXGISwapChain::Present` (MinHook) and draws a small Dear ImGui window on each frame. Values come from shared memory updated once per second.
-- Works in exclusive fullscreen and windowed modes, as long as KovaaK's runs on DirectX 11 (its default).
-- Nothing is drawn while the overlay is hidden or no session is running, and the overlay never captures mouse or keyboard input.
-- Keep the DLL next to `KvkSensRandomizer.exe`. It stays loaded until the game closes: close KovaaK's before rebuilding it.
+Displays the time until the next change, the current cm/360 and DPI, and optionally the base, in a configurable corner and size. The app loads `KvkSensRandomizer_overlay.dll` into KovaaK's a few seconds after the game starts; the DLL hooks `IDXGISwapChain::Present` with MinHook and renders with Dear ImGui, reading its values from shared memory. It works in exclusive fullscreen and windowed modes on DirectX 11, draws nothing while hidden or idle, and never captures input. The DLL stays loaded until the game exits.
 
-### Other tools in the app
+### Diagnostics
 
-- **DPI**: *Read* shows the DPI, battery, mode and supported values. *Apply* sets an exact DPI.
-- **Profiles (Logitech)**: switch between onboard profiles and host mode (see below).
-- **Show packets**: logs every packet exchanged with the mouse.
-- **Dump HID**: lists every HID collection on the system.
-
-Settings are stored in `%APPDATA%\KvkSensRandomizer\settings.ini`.
+The *DPI* panel reads and sets the DPI directly and shows the battery level and supported values. *Show packets* logs every packet exchanged with the mouse, and *Dump HID* lists all HID collections.
 
 ### Logitech: onboard vs host mode
 
@@ -108,36 +121,29 @@ Options: `-d <n>` selects the mouse (number from `list`), `-v` / `--verbose` pri
 
 ## Building
 
-### Tools (once)
+**Requirements**
+- Windows 10/11, x64
+- CMake ≥ 3.21 and Git (MinHook and Dear ImGui are fetched at configure time)
+- MSVC (Visual Studio 2022 or Build Tools, *Desktop development with C++*) or MinGW-w64
 
-**Option A — MSVC (recommended)**
-1. Install **Build Tools for Visual Studio 2022** (not the full IDE) from https://visualstudio.microsoft.com/downloads/ (*Tools for Visual Studio*).
-2. Select the **Desktop development with C++** workload, with MSVC v143, a Windows 10/11 SDK and **C++ CMake tools for Windows**.
-
-**Option B — MinGW-w64 (MSYS2)**
-```
-pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-gdb
-```
-Then add `C:\msys64\ucrt64\bin` to your `PATH`.
-
-Git and an internet connection are needed at configure time: CMake downloads MinHook and Dear ImGui.
-
-### VS Code
-
-1. Install the **C/C++** and **CMake Tools** extensions (suggested automatically when opening the folder).
-2. `Ctrl+Shift+P` → **CMake: Select Configure Preset** → `MSVC` (or `MinGW`).
-3. `Ctrl+Shift+P` → **CMake: Select Build Preset** → `msvc-debug` / `msvc-release` (or `mingw-debug`).
-4. **F7** to build. Output (MSVC): `build/msvc/<Config>/KvkSensRandomizer.exe`, `KvkSensRandomizer_overlay.dll` and `kvksens.exe`.
-5. Pick the launch target in the CMake Tools status bar, then **F5** to debug.
-
-### Command line
+**Build**
 
 ```
 cmake --preset msvc
 cmake --build --preset msvc-release
 ```
 
-Release builds use the static C++ runtime: the exe and the DLL run without the Visual C++ Redistributable.
+Available presets: `msvc` (Visual Studio 2022 generator) with build presets `msvc-debug` and `msvc-release`, and `mingw` (Ninja) with build preset `mingw-debug`. The project also works with VS Code + CMake Tools, which picks up the presets.
+
+**Output** (`build/msvc/Release/`)
+
+| File | Description |
+|---|---|
+| `KvkSensRandomizer.exe` | main application |
+| `KvkSensRandomizer_overlay.dll` | in-game overlay, must stay next to the exe |
+| `kvksens.exe` | command-line DPI tool |
+
+MSVC builds link the C++ runtime statically: no Visual C++ Redistributable is required.
 
 ---
 
@@ -182,10 +188,7 @@ src/
 
 ### Adding a brand
 
-1. Run `kvksens dump` and find your mouse's vendor collection (usage page ≥ `0xFF00`).
-2. Find the protocol: first in [OpenMouse mouse-protocol](https://github.com/OpenMouse-Project/mouse-protocol) (codecs in `src/<brand>/`, drivers in `src/drivers/<brand>/`, notes in `docs/`), then OpenRGB, libratbag or rivalcfg, or capture the vendor software with USBPcap + Wireshark.
-3. Add `src/backends/<brand>/` with a class implementing `IMouseBackend` and a `detect<Brand>(out)` function.
-4. Register it in `src/core/BackendRegistry.cpp` and add the `.cpp` to `CMakeLists.txt`.
+Each brand is a backend implementing `IMouseBackend` (`src/backends/<brand>/`) with a `detect<Brand>()` function registered in `src/core/BackendRegistry.cpp`. `kvksens dump` lists the HID collections to locate the vendor interface (usage page ≥ `0xFF00`). Protocol references: [OpenMouse mouse-protocol](https://github.com/OpenMouse-Project/mouse-protocol), OpenRGB, libratbag, rivalcfg, or a USBPcap capture of the vendor software.
 
 ---
 
