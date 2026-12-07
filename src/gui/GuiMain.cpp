@@ -1158,7 +1158,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     RECT r{0, 0, S(646), S(802)};
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRect(&r, style, FALSE);
-    HWND hwnd = CreateWindowW(wc.lpszClassName, L"KvkSensRandomizer — KovaaK's sensitivity randomizer", style, CW_USEDEFAULT,
+    HWND hwnd = CreateWindowW(wc.lpszClassName, L"KvkSensRandomizer", style, CW_USEDEFAULT,
                               CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
     ShowWindow(hwnd, show);
     onRefresh();               // détection des souris au démarrage
