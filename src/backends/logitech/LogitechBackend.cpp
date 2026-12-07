@@ -140,7 +140,7 @@ void LogitechBackend::ensureHostControl() {
     if (!onboard || !*onboard) return;  // pas de profils, ou déjà en mode hôte
 
     logMsg("The mouse is in onboard profile mode: switching to host mode.\n"
-                "(Persistent: use 'Onboard mode' / 'mousedpi mode onboard' to go back to the profiles.)\n");
+                "(Persistent: use 'Onboard mode' / 'kvksens mode onboard' to go back to the profiles.)\n");
     try {
         setOnboardMode(false);
     } catch (const hidpp::Error&) {

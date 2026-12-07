@@ -84,7 +84,7 @@ std::optional<std::pair<int, int>> Device::ping(int timeoutMs) {
 }
 
 std::optional<uint8_t> Device::featureIndex(uint16_t featureId) {
-    if (featureId == FEAT_ROOT) return 0;
+    if (featureId == FEAT_ROOT) return uint8_t{0};  // IRoot est toujours à l'index 0
     auto it = featureCache_.find(featureId);
     if (it != featureCache_.end()) return it->second;
 

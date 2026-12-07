@@ -1,11 +1,11 @@
-// main.cpp — outil en ligne de commande "mousedpi".
+// main.cpp — outil en ligne de commande "kvksens" (KvkSensRandomizer) : tester le DPI des souris.
 //
-//   mousedpi list                       souris détectées
-//   mousedpi get   [-d N]               DPI actuel + DPI supportés
-//   mousedpi set <dpi> [--y <dpi>] [-d N]
-//   mousedpi mode  [onboard|host] [-d N]   profils embarqués ou contrôle par le PC
-//   mousedpi measure [cm]               mesure le DPI réel (toutes souris)
-//   mousedpi dump                       toutes les collections HID (debug)
+//   kvksens list                       souris détectées
+//   kvksens get   [-d N]               DPI actuel + DPI supportés
+//   kvksens set <dpi> [--y <dpi>] [-d N]
+//   kvksens mode  [onboard|host] [-d N]   profils embarqués ou contrôle par le PC
+//   kvksens measure [cm]               mesure le DPI réel (toutes souris)
+//   kvksens dump                       toutes les collections HID (debug)
 //   option --verbose / -v               affiche les trames échangées
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -28,7 +28,7 @@ namespace {
 
 void usage() {
     std::printf(
-        "Usage: mousedpi <command> [options]\n"
+        "Usage: kvksens <command> [options]\n"
         "\n"
         "  list                        list detected configurable mice\n"
         "  get                         show current and supported DPI\n"
@@ -87,7 +87,7 @@ int main(int argc, char** argv) {
         std::printf("No compatible mouse found.\n"
                     "- Close G HUB / the vendor software\n"
                     "- Move the mouse to wake it up (wireless)\n"
-                    "- Run 'mousedpi dump' to see the HID collections\n");
+                    "- Run 'kvksens dump' to see the HID collections\n");
         return 1;
     }
 
@@ -99,7 +99,7 @@ int main(int argc, char** argv) {
     }
 
     if (deviceNum < 0 || deviceNum >= (int)mice.size()) {
-        std::printf("Invalid mouse number (see 'mousedpi list').\n");
+        std::printf("Invalid mouse number (see 'kvksens list').\n");
         return 1;
     }
     IMouseBackend& mouse = *mice[deviceNum];

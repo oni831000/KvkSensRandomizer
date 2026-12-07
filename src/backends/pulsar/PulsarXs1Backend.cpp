@@ -92,7 +92,7 @@ std::vector<uint8_t> PulsarXs1Backend::buildPacket(const std::vector<uint8_t>& c
 // Windows : le buffer d'un feature report commence toujours par le Report ID.
 //  - si FeatureReportByteLength == 64, le 0x00 du paquet sert de Report ID ;
 //  - si c'est 65, on ajoute un 0x00 devant.
-// À vérifier avec 'mousedpi dump' sur ta souris (colonne "feat").
+// À vérifier avec 'kvksens dump' sur ta souris (colonne "feat").
 void PulsarXs1Backend::send(const std::vector<uint8_t>& command) {
     std::vector<uint8_t> packet = buildPacket(command);
     if (hid_->info().featureReportLength > PACKET_LENGTH) packet.insert(packet.begin(), 0x00);

@@ -1,223 +1,219 @@
-# mousedpi
+# KvkSensRandomizer
 
-Outil Windows en C++17, avec une **interface graphique** (`mousedpi_gui.exe`) et une **ligne de commande** (`mousedpi.exe`), pour **lire et modifier le DPI d'une souris** en dialoguant directement avec son firmware.
+Randomizes your **KovaaK's sensitivity (cm/360)** at a set interval by changing your **mouse DPI directly in the mouse firmware**. Your in-game settings never change.
 
-- **Logitech (HID++ 2.0)** : lecture et réglage du DPI, liste des DPI supportés, mode profils embarqués / hôte. Gère les features `0x2201` (Adjustable DPI) et `0x2202` (Extended DPI, X/Y séparés, ex. G Pro X Superlight 2).
-- **Pulsar CrazyLight / Nordic (protocole « report 8 »)** : X2N, X2, X2H, Xlite et X3 CrazyLight, ainsi que les souris sur récepteur 4K (VID `0x3710` ou `0x3554`). Lecture et réglage du DPI du palier actif, lecture de la batterie, nom du modèle détecté automatiquement.
-- **Pulsar (protocole XS-1)** : X2A v3, X3, X2H mini et les dongles 8K (VID `0x3710`). Lecture et réglage du DPI (50 à 26 000, pas de 50) et lecture de la batterie.
-- **Toutes les souris** : mesure du DPI *réel* via Raw Input (`mousedpi measure`).
-- Architecture prête pour ajouter d'autres marques (voir plus bas).
+- Reads your base sensitivity straight from KovaaK's and follows it when you change it in game.
+- Picks a new sensitivity every N minutes, within ± X cm/360 or ± X % of your base.
+- Optional **in-game overlay** showing the time until the next change, the current cm/360 and the DPI.
+- Global hotkeys: **Ctrl+Shift+F9** to start/stop, **Ctrl+Shift+O** to show/hide the overlay.
+- Native Windows app (C++17, Win32). No driver to install, no admin rights needed.
 
-> Il n'existe pas de protocole universel : chaque fabricant a le sien. Le réglage du DPI marche donc marque par marque, alors que la mesure marche avec toutes les souris.
-
----
-
-## 1. Installer les outils (une seule fois)
-
-### Option A : MSVC (recommandée)
-
-1. Télécharge **Build Tools for Visual Studio 2022** (ce n'est pas l'IDE Visual Studio) :
-   https://visualstudio.microsoft.com/fr/downloads/ → *Outils pour Visual Studio* → *Build Tools pour Visual Studio 2022*.
-2. Dans l'installateur, coche la charge de travail **« Développement Desktop en C++ »**. Vérifie que ces éléments sont cochés :
-   - MSVC v143 (x64/x86)
-   - Windows 11 SDK (ou 10)
-   - **Outils CMake C++ pour Windows**
-3. Redémarre la session Windows (pour le PATH).
-
-### Option B : MinGW-w64 via MSYS2
-
-1. Installe MSYS2 : https://www.msys2.org
-2. Dans le terminal **MSYS2 UCRT64** :
-   ```
-   pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-gdb
-   ```
-3. Ajoute `C:\msys64\ucrt64\bin` au **PATH** Windows, puis redémarre VS Code.
+> Unofficial community tool, not affiliated with or endorsed by KovaaK's / The Meta.
 
 ---
 
-## 2. Configurer VS Code
+## Supported mice
 
-1. **Extensions** : à l'ouverture du dossier, VS Code propose les extensions recommandées (`.vscode/extensions.json`). Accepte, ou installe à la main :
-   - **C/C++** (`ms-vscode.cpptools`) : IntelliSense et débogueur
-   - **CMake Tools** (`ms-vscode.cmake-tools`) : configuration, compilation, lancement
-2. **Ouvre le dossier** : *Fichier → Ouvrir le dossier…* → `mousedpi`, puis fais confiance à l'auteur.
-3. **Choisis le preset** : `Ctrl+Shift+P` → **CMake: Select Configure Preset**
-   - `MSVC (Build Tools Visual Studio 2022)` pour l'option A
-   - `MinGW-w64 (MSYS2 UCRT64)` pour l'option B
+There is no universal protocol: every brand talks to its mice in its own way. Supported so far:
 
-   CMake Tools lance la configuration automatiquement. La sortie s'affiche dans l'onglet *Output → CMake/Build*.
-4. **Choisis le build preset** : `Ctrl+Shift+P` → **CMake: Select Build Preset** → `msvc-debug` (ou `mingw-debug`).
-5. **Compile** avec **F7**, ou le bouton *Build* de la barre d'état. Deux exe sont créés :
-   - MSVC : `build/msvc/Debug/mousedpi_gui.exe` (interface) et `mousedpi.exe` (ligne de commande)
-   - MinGW : `build/mingw/mousedpi_gui.exe` et `build/mingw/mousedpi.exe`
-   
-   Pour choisir celui que lancent F5 et `Ctrl+F5`, clique sur la cible de lancement dans la barre d'état de CMake Tools (icône ▷), ou fais `Ctrl+Shift+P` → *CMake: Set Launch/Debug Target*.
-6. **Lance ou débogue** :
-   - **F5** lance la configuration choisie dans le panneau *Exécuter et déboguer*. Prends `Debug MSVC` ou `Debug MinGW (gdb)`.
-   - Les arguments se règlent dans `.vscode/launch.json`, champ `"args"`. Par défaut : `get --verbose`.
-   - Variante : `Ctrl+Shift+P` → *CMake: Run Without Debugging*. Ses arguments se règlent dans `.vscode/settings.json`, champ `cmake.debugConfig.args`.
-7. **IntelliSense** : si les `#include <windows.h>` sont soulignés en rouge, fais `Ctrl+Shift+P` → *C/C++: Select IntelliSense Configuration* → choisis *CMake Tools*.
+| Brand | Protocol | Models |
+|---|---|---|
+| **Logitech** | HID++ 2.0, features `0x2201` / `0x2202` | Most G mice since ~2015 (G Pro, G Pro X Superlight 1/2, G502, G403, G703, G903, G305...), wired or through a Lightspeed/Unifying receiver |
+| **Pulsar** | "report 8" (config memory) | CrazyLight range: X2N, X2, X2H, Xlite, X3 CrazyLight, plus mice on the 4K "Nordic" receiver |
+| **Pulsar** | XS-1 (64-byte feature reports) | X2A v3, X3, X2H mini, 8K dongles |
 
-### Compiler sans VS Code
+Not supported: Bluetooth connections, old Logitech HID++ 1.0 mice (G500, G700...), mice without adjustable DPI.
+
+Tested on hardware: Pulsar X2N CrazyLight Mini (8K dongle). Other models follow the same protocols but have not been tested yet.
+
+---
+
+## How it works
+
+With a fixed in-game sensitivity, cm/360 is inversely proportional to the mouse DPI:
+
+```
+DPI = base DPI × base cm/360 ÷ target cm/360
+```
+
+Example: 40 cm/360 at 1600 DPI. To get 45 cm/360, the mouse is set to 1600 × 40 ÷ 45 ≈ 1422 DPI, rounded to the nearest value the mouse accepts (1420 on a Pulsar, i.e. 45.07 cm/360).
+
+KovaaK's keeps using the DPI you entered in its settings, so the in-game cm/360 display no longer matches during a session. That is expected.
+
+---
+
+## Usage
+
+Close **G HUB** and the **Pulsar software** first, otherwise they push their own settings over ours.
+
+1. **Mouse**: detected at startup (*Search* to retry). The selected mouse is read automatically: DPI, battery, supported DPI values.
+2. **Base**: your KovaaK's sensitivity, e.g. 40 cm/360 at 1600 DPI.
+   - **Sync base with KovaaK's settings** (on by default): the app finds `PrimaryUserSettings.json` in your Steam libraries and reads your sensitivity, DPI and sensitivity scale from it. Use **Browse...** if it is not found.
+   - Every sensitivity scale works (cm/360, Valorant, CS...): the app uses the scale's `IncrementFormula` from `FovSensConfig.json`.
+   - The file is checked every second, so changing your sensitivity in game updates the base without alt-tabbing. During a session, a new pick is made right away from the new base.
+3. **Variation**:
+   - **Variation**: ± X cm/360 around the base (base 40, ±5 → 35 to 45 cm/360).
+   - **Percent**: ± X % around the base (base 40, ±10 % → 36 to 44 cm/360).
+   - **Min. change**: minimum gap between two consecutive picks (1 cm/360 by default, 0 to disable), so every change is noticeable.
+4. **Every N minutes**: interval between changes (10 by default).
+5. **Start / Stop** (or **Ctrl+Shift+F9**, works in game): the first change is applied immediately, then one per interval. **Stop** sets the mouse back to the base DPI. Closing the window during a session does the same.
+6. **Only while KovaaK's is running** (on by default): the session only runs while KovaaK's is open. When the game closes, the mouse goes back to the base DPI and the app waits for the next launch.
+7. **Change now**: forces a change immediately and restarts the countdown.
+
+Every change is written to the log with the time, the target, the applied DPI and the actual cm/360 after rounding.
+
+### In-game overlay
+
+- **Show in KovaaK's** turns it on, **Ctrl+Shift+O** shows/hides it at any time.
+- Choose what to display (next change, cm/360, DPI, base), the screen corner and the text size. Settings are saved.
+- A few seconds after KovaaK's starts, the app loads `KvkSensRandomizer_overlay.dll` into the game. The DLL hooks `IDXGISwapChain::Present` (MinHook) and draws a small Dear ImGui window on each frame. Values come from shared memory updated once per second.
+- Works in exclusive fullscreen and windowed modes, as long as KovaaK's runs on DirectX 11 (its default).
+- Nothing is drawn while the overlay is hidden or no session is running, and the overlay never captures mouse or keyboard input.
+- Keep the DLL next to `KvkSensRandomizer.exe`. It stays loaded until the game closes: close KovaaK's before rebuilding it.
+
+### Other tools in the app
+
+- **DPI**: *Read* shows the DPI, battery, mode and supported values. *Apply* sets an exact DPI.
+- **Profiles (Logitech)**: switch between onboard profiles and host mode (see below).
+- **Show packets**: logs every packet exchanged with the mouse.
+- **Dump HID**: lists every HID collection on the system.
+
+Settings are stored in `%APPDATA%\KvkSensRandomizer\settings.ini`.
+
+### Logitech: onboard vs host mode
+
+Without G HUB, Logitech mice use the profiles stored in their memory.
+- **Wired (USB)**: the DPI is written live without changing mode.
+- **Through the wireless receiver**: the mouse refuses live writes in onboard mode, so the app first switches it to **host mode**. This is **persistent**: the mouse ignores its profiles until you click *Onboard mode* (or `kvksens mode onboard`), or G HUB takes over again. Stored profiles are not modified.
+
+---
+
+## Command-line tool (`kvksens.exe`)
+
+A small tool to test DPI control without the GUI:
+
+```
+kvksens list                     detected mice
+kvksens get                      current DPI, supported DPI, mode
+kvksens set 1600                 set 1600 DPI
+kvksens set 800 --y 900          separate X/Y (if the mouse supports it)
+kvksens mode [onboard|host]      read or change the Logitech profile mode
+kvksens measure 10               measure the real DPI over 10 cm (any mouse, Raw Input)
+kvksens dump                     list every HID collection
+```
+
+Options: `-d <n>` selects the mouse (number from `list`), `-v` / `--verbose` prints every packet.
+
+---
+
+## Building
+
+### Tools (once)
+
+**Option A — MSVC (recommended)**
+1. Install **Build Tools for Visual Studio 2022** (not the full IDE) from https://visualstudio.microsoft.com/downloads/ (*Tools for Visual Studio*).
+2. Select the **Desktop development with C++** workload, with MSVC v143, a Windows 10/11 SDK and **C++ CMake tools for Windows**.
+
+**Option B — MinGW-w64 (MSYS2)**
+```
+pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-gdb
+```
+Then add `C:\msys64\ucrt64\bin` to your `PATH`.
+
+Git and an internet connection are needed at configure time: CMake downloads MinHook and Dear ImGui.
+
+### VS Code
+
+1. Install the **C/C++** and **CMake Tools** extensions (suggested automatically when opening the folder).
+2. `Ctrl+Shift+P` → **CMake: Select Configure Preset** → `MSVC` (or `MinGW`).
+3. `Ctrl+Shift+P` → **CMake: Select Build Preset** → `msvc-debug` / `msvc-release` (or `mingw-debug`).
+4. **F7** to build. Output (MSVC): `build/msvc/<Config>/KvkSensRandomizer.exe`, `KvkSensRandomizer_overlay.dll` and `kvksens.exe`.
+5. Pick the launch target in the CMake Tools status bar, then **F5** to debug.
+
+### Command line
 
 ```
 cmake --preset msvc
 cmake --build --preset msvc-release
 ```
 
----
-
-## 3. Utilisation
-
-Ferme **G HUB** et le **logiciel Pulsar** avant d'utiliser l'outil : ils renverraient leurs propres réglages par-dessus les tiens.
-
-### Interface graphique (`mousedpi_gui.exe`)
-
-L'interface sert surtout à **faire varier la sensibilité KovaaK's (cm/360) au hasard toutes les N minutes, en ne changeant que le DPI de la souris**.
-
-1. **Mouse** : la détection se fait au démarrage. Le bouton *Search* la relance.
-2. **KovaaK's sensitivity → Base** : saisis les mêmes valeurs que dans KovaaK's, par exemple 40 cm/360 à 1600 DPI. Ensuite, ne touche plus ni à la sensi ni au DPI dans le jeu.
-3. Choisis la variation :
-   - **Range** : une plage en cm/360, par exemple de 40 à 47 ;
-   - **Percent** : un pourcentage autour de la base, par exemple ±10 %, ce qui donne 36 à 44 cm/360.
-4. **Every … minutes** : l'intervalle entre deux changements, 10 par défaut.
-5. **Start** : un premier changement est appliqué tout de suite, puis un nouveau à chaque intervalle. La ligne d'état affiche le cm/360 actuel, le DPI et le temps restant avant le prochain changement.
-6. **Stop** : arrête la session et remet la souris au DPI de base. Fermer la fenêtre pendant une session fait la même chose.
-7. **Change now** : force un changement immédiat. Pendant une session, le compte à rebours repart à zéro.
-
-Chaque changement est noté dans le journal avec l'heure, la cible, le DPI appliqué et le cm/360 réel après arrondi au pas de la souris.
-
-Le calcul : DPI = DPI de base × cm/360 de base ÷ cm/360 voulu. Par exemple, 40 cm à 1600 DPI devient 45 cm à 1422 DPI, arrondi à 1420 sur une Pulsar (45,07 cm).
-
-Autres fonctions :
-- **DPI** : *Read* affiche le DPI, la batterie, le mode et les DPI supportés. *Apply* règle une valeur précise.
-- **Profiles (Logitech)** : passe la souris en mode embarqué ou en mode hôte.
-- **Show packets** : affiche les trames échangées, comme `-v`.
-- **Dump HID** : liste les collections HID, comme `mousedpi dump`.
-
-> La mesure du DPI réel n'existe plus que dans la ligne de commande (`mousedpi measure`).
-
-### Ligne de commande (`mousedpi.exe`)
-
-```
-mousedpi list                     souris détectées
-mousedpi get                      DPI actuel + DPI supportés + mode
-mousedpi set 1600                 règle 1600 DPI
-mousedpi set 800 --y 900          X et Y séparés (si la souris le gère)
-mousedpi mode                     affiche le mode (embarqué / hôte)
-mousedpi mode host                le PC prend la main (jusqu'au débranchement)
-mousedpi mode onboard             retour aux profils embarqués
-mousedpi measure 10               mesure le DPI réel sur 10 cm
-mousedpi dump                     liste toutes les collections HID
-```
-
-Options :
-- `-d <n>` choisit la souris (numéro affiché par `list`)
-- `-v` ou `--verbose` affiche **chaque trame HID++** envoyée et reçue. C'est le meilleur moyen de comprendre le protocole.
-
-**Mode embarqué / hôte (Logitech).** Sans G HUB, la souris utilise les profils stockés dans sa mémoire.
-- **En USB (câble)**, `set` écrit le DPI en direct sans changer de mode. Le bouton DPI ou un changement de profil remettent ensuite les valeurs du profil.
-- **Via le récepteur sans fil**, la souris refuse les écritures en direct en mode embarqué. `set` la passe donc d'abord en mode **hôte**. Ce changement est **persistant** : la souris ignore ses profils jusqu'à `mousedpi mode onboard`, ou jusqu'à ce que G HUB reprenne la main. Les profils stockés ne sont pas modifiés.
-
-Cette logique est la même que celle d'OpenMouse.
+Release builds use the static C++ runtime: the exe and the DLL run without the Visual C++ Redistributable.
 
 ---
 
-## 4. Architecture
+## Project layout
 
 ```
 src/
-  main.cpp                         ligne de commande
-  gui/GuiMain.cpp                  interface graphique Win32 (thread worker + journal)
-  gui/app.manifest, app.rc         style visuel moderne + mise à l'échelle
-  hid/HidDevice.*                  API HID Windows : énumération, lecture/écriture avec timeout
-  core/IMouseBackend.h             interface commune à toutes les marques
-  core/BackendRegistry.cpp         liste des détecteurs de marques, arrondi des DPI
-  core/Verbose.h                   journal (console ou fenêtre) et option verbose
-  backends/logitech/Hidpp20.*      transport HID++ 2.0 (trames, IRoot, erreurs)
-  backends/logitech/LogitechBackend.*  features DPI 0x2201 / 0x2202 et profils 0x8100
-  backends/pulsar/PulsarFlashBackend.* Pulsar CrazyLight / Nordic (mémoire de config, rapport 0x08)
-  backends/pulsar/PulsarModelNames.h   noms des modèles Pulsar (CID/MID)
-  backends/pulsar/PulsarXs1Backend.*   Pulsar XS-1 (feature reports de 64 octets)
-  measure/RawInputMeter.*          mesure du DPI réel (WM_INPUT)
+  gui/GuiMain.cpp                    the app (Win32 GUI, worker thread, session logic)
+  gui/app.rc, app.manifest, app.ico  resources: manifest, icon, version info
+  main.cpp                           kvksens.exe command-line tool
+  hid/HidDevice.*                    Windows HID API wrapper (enumeration, reports, timeouts)
+  core/IMouseBackend.h               common interface for all brands
+  core/BackendRegistry.cpp           brand detection, DPI rounding
+  core/Verbose.h                     logging (console or GUI)
+  backends/logitech/Hidpp20.*        HID++ 2.0 transport (packets, IRoot, errors)
+  backends/logitech/LogitechBackend.*  DPI features 0x2201 / 0x2202, onboard profiles 0x8100
+  backends/pulsar/PulsarFlashBackend.* Pulsar CrazyLight / Nordic (config memory, report 0x08)
+  backends/pulsar/PulsarModelNames.h   Pulsar model names (CID/MID)
+  backends/pulsar/PulsarXs1Backend.*   Pulsar XS-1 (64-byte feature reports)
+  kovaaks/KovaaksConfig.*            Steam/KovaaK's detection, sensitivity reading (JSON + scale formulas)
+  overlay/OverlayShared.h            shared memory layout between the app and the DLL
+  overlay/OverlayDll.cpp             overlay DLL: Present hook (MinHook) + Dear ImGui
+  overlay/Injector.*                 DLL injection (LoadLibraryW + CreateRemoteThread)
+  measure/RawInputMeter.*            real DPI measurement (WM_INPUT)
 ```
 
-### Le protocole HID++ en bref
+### Protocol notes
 
-Une trame longue fait 20 octets :
+**Logitech HID++ 2.0** — long reports are 20 bytes: `11 <device index> <feature index> <function<<4 | sw id> <16 parameter bytes>`. Device index is `0xFF` for a wired mouse, `1..6` through a receiver. Feature indexes differ per mouse: `IRoot.getFeature(id)` (feature 0, function 0) returns them.
 
-```
-11  01  07  5B  00 06 40 ...
-│   │   │   │   └ paramètres (16 octets)
-│   │   │   └ (fonction << 4) | software ID   ici fonction 5, swid 0xB
-│   │   └ index de la feature SUR CETTE SOURIS
-│   └ index du périphérique (0xFF direct, 1..6 via récepteur)
-└ report ID (0x11 = long)
-```
-
-1. `IRoot.getFeature(0x2202)` : la feature IRoot est toujours à l'index 0. Elle renvoie l'index de la feature 0x2202 sur ta souris.
-2. On appelle les fonctions de cette feature à cet index.
-
-| Feature | Fonction | Rôle |
+| Feature | Function | Role |
 |---|---|---|
-| 0x2201 | 1 | liste des DPI |
-| 0x2201 | 2 / 3 | lire / écrire le DPI |
-| 0x2202 | 1 | capacités (Y séparé, LOD) |
-| 0x2202 | 2 | plages de DPI (paginées) |
-| 0x2202 | 5 / 6 | lire / écrire X, Y, LOD |
-| 0x8100 | 1 / 2 | écrire / lire le mode (1 = embarqué, 2 = hôte) |
+| 0x2201 | 1 / 2 / 3 | DPI list / read / write |
+| 0x2202 | 1 | capabilities (separate Y, lift-off distance) |
+| 0x2202 | 2 | DPI ranges (paged) |
+| 0x2202 | 5 / 6 | read / write X, Y, LOD |
+| 0x8100 | 1 / 2 | write / read mode (1 = onboard, 2 = host) |
 
-Références : OpenMouse (`OpenMouse-Project/mouse-protocol`, fichier `src/drivers/logitech/hidpp.ts`, AGPL), Solaar (`logitech_receiver/`), noyau Linux (`drivers/hid/hid-logitech-hidpp.c`), libratbag (`src/hidpp20.c`).
+**Pulsar "report 8"** — output report `0x08`, 16 bytes: `[cmd] [status] [addr hi] [addr lo] [length] [10 data bytes] [checksum]`, checksum = `0x55 - (0x08 + sum of bytes 0..14)`. Commands: `01` identify (CID/MID), `03` host control on/off, `04` battery, `07` write memory, `08` read memory. Address `0x04` holds the active DPI stage, `0x0C + stage × 4` its 4-byte value `[v, v, flags, checksum]`.
 
-### Le protocole Pulsar « report 8 » en bref (CrazyLight)
+**Pulsar XS-1** — unnumbered 64-byte feature reports on usage page `0xFFFF`/usage `0x01`: `[00] [command...] [zeros] [checksum lo] [checksum hi]` (16-bit sum of bytes 0..61). `05 82 05` reads the DPI (X at bytes 7-8, Y at 9-10, little-endian), `05 02 05 00 00 01 Xlo Xhi Ylo Yhi` writes it, `08 81 01` reads the battery.
 
-Repris d'OpenMouse (`src/pulsar/index.ts` et `src/drivers/pulsar/pulsar-hid.ts`). Ce protocole ne passe pas par des fonctions : on lit et on écrit directement dans la mémoire de configuration de la souris.
+### Adding a brand
 
-- **Paquet** : rapport `0x08` de 16 octets, `[cmd] [statut] [adresse hi] [adresse lo] [longueur] [données ×10] [checksum]`. Le checksum vaut `0x55 - (0x08 + somme des octets 0 à 14)`.
-- **Commandes** : `01` identification (CID/MID), `03` prise de contrôle (1 = on, 0 = off), `04` batterie, `07` écriture mémoire, `08` lecture mémoire.
-- **Adresses** : `0x04` = numéro du palier DPI actif, `0x0C + palier × 4` = valeur du palier sur 4 octets `[v, v, drapeaux, checksum]`.
-- **Pour régler le DPI** : prise de contrôle → lecture du palier actif → écriture des 4 octets → relecture → fin de contrôle.
-
-`set` modifie la valeur **du palier actif**, et cette valeur reste en mémoire. Le bouton DPI passe toujours d'un palier à l'autre.
-
-### Le protocole Pulsar XS-1 en bref
-
-Repris d'OpenMouse (`src/pulsar/index.ts` et `src/drivers/pulsar/pulsar-xs1-hid.ts`).
-
-- **Interface** : la collection avec Usage Page `0xFFFF` / Usage `0x01`, qui échange des **feature reports** de 64 octets sans Report ID.
-- **Format** : `[00] [commande...] [zéros] [checksum lo] [checksum hi]`. Le checksum est la somme des octets 0 à 61, sur 16 bits.
-- **Lecture** : `HidD_SetFeature` envoie la commande, on attend 25 ms, puis `HidD_GetFeature` lit la réponse.
-- **Commandes utilisées** :
-
-| Commande | Rôle |
-|---|---|
-| `05 82 05` | lire le DPI : X aux octets 7-8, Y aux octets 9-10, en little-endian |
-| `05 02 05 00 00 01 Xlo Xhi Ylo Yhi` | écrire le DPI |
-| `08 81 01` | lire la batterie (octet 6) |
-
-**À vérifier au premier essai.** Lance `mousedpi dump` et regarde la colonne `feat` de la collection `UsagePage FFFF Usage 0001` :
-- si elle vaut 64, le `00` du paquet sert de Report ID ;
-- si elle vaut 65, l'outil ajoute un `00` devant.
-
-Les deux cas sont gérés. Si ça ne répond pas, lance `mousedpi get -v` et compare les trames avec celles d'OpenMouse.
+1. Run `kvksens dump` and find your mouse's vendor collection (usage page ≥ `0xFF00`).
+2. Find the protocol: first in [OpenMouse mouse-protocol](https://github.com/OpenMouse-Project/mouse-protocol) (codecs in `src/<brand>/`, drivers in `src/drivers/<brand>/`, notes in `docs/`), then OpenRGB, libratbag or rivalcfg, or capture the vendor software with USBPcap + Wireshark.
+3. Add `src/backends/<brand>/` with a class implementing `IMouseBackend` and a `detect<Brand>(out)` function.
+4. Register it in `src/core/BackendRegistry.cpp` and add the `.cpp` to `CMakeLists.txt`.
 
 ---
 
-## 5. Ajouter une autre marque
+## Antivirus and false positives
 
-1. **Trouve l'interface** : `mousedpi dump` liste les collections. Cherche celles de ta souris avec un Usage Page ≥ `0xFF00`.
-2. **Trouve le protocole** :
-   - D'abord dans **OpenMouse** : https://github.com/OpenMouse-Project/mouse-protocol. Le codec de chaque marque est dans `src/<marque>/`, le pilote WebHID dans `src/drivers/<marque>/`, les notes dans `docs/` et les captures USB dans `captures/`. Le projet est sous licence AGPL : si tu recopies leur code, ton projet doit passer en AGPL.
-   - Sinon dans OpenRGB, libratbag ou rivalcfg (SteelSeries).
-   - Sinon, avec USBPcap + Wireshark : capture le trafic pendant que le logiciel officiel change le DPI, et compare les trames entre deux valeurs.
-3. **Crée** `src/backends/<marque>/` avec une classe qui hérite de `IMouseBackend`, plus une fonction `detect<Marque>(out)`.
-   - Beaucoup de marques utilisent des *feature reports* plutôt que des rapports de sortie. Pour ça, ajoute à `HidDevice` des méthodes autour de `HidD_SetFeature` / `HidD_GetFeature`.
-4. **Ajoute** l'appel dans `src/core/BackendRegistry.cpp` et le `.cpp` dans `CMakeLists.txt`.
+The overlay is loaded into KovaaK's with DLL injection (`VirtualAllocEx`, `WriteProcessMemory`, `CreateRemoteThread`). Game overlays use this legitimate technique, but so does malware, so an antivirus may distrust an unknown exe that uses it.
+
+Already in place: full version information on the exe and the DLL, a manifest declaring `asInvoker` (never asks for admin rights), no packer or obfuscation, and open source code.
+
+If Windows Defender flags a build, submit it as a false positive at https://www.microsoft.com/wdsi/filesubmission (as a *software developer*), or add a Defender exclusion for the build folder. Code signing is the real long-term fix.
 
 ---
 
-## Dépannage
+## Troubleshooting
 
-- **« Aucune souris compatible »** : bouge la souris pour la réveiller, ferme G HUB, puis relance avec `-v`.
-- **Timeouts sur un récepteur** : c'est normal pour les index où aucune souris n'est appairée. La détection prend 1 à 2 secondes.
-- **Erreur `InvalidArgument` / `OutOfRange`** : valeur refusée par la souris. Compare avec la liste de `get`.
+- **No compatible mouse**: close G HUB / the Pulsar software, move the mouse to wake it up, click *Search*, enable *Show packets* to see what happens.
+- **Timeouts with a Logitech receiver**: normal for receiver slots with no paired mouse; detection takes 1–2 seconds.
+- **`InvalidArgument` / `OutOfRange` errors**: the mouse refused the value; check the supported DPI values.
+- **Overlay status line**: tells you whether the overlay is active, waiting for a session, or why it failed (e.g. *KovaaK's runs in DX12?*).
+
+---
+
+## Credits
+
+- Pulsar protocols and part of the Logitech logic are adapted from [OpenMouse](https://github.com/OpenMouse-Project/mouse-protocol) (AGPL-3.0).
+- HID++ references: [Solaar](https://github.com/pwr-Solaar/Solaar), the Linux kernel (`drivers/hid/hid-logitech-hidpp.c`), [libratbag](https://github.com/libratbag/libratbag).
+- Overlay: [MinHook](https://github.com/TsudaKageyu/minhook) and [Dear ImGui](https://github.com/ocornut/imgui).
+
+## License
+
+AGPL-3.0, see `LICENSE`.

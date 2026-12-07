@@ -1,4 +1,4 @@
-// GuiMain.cpp — interface graphique Win32 de mousedpi (aucune dépendance externe).
+// GuiMain.cpp — KvkSensRandomizer : interface graphique Win32 (aucune dépendance externe).
 //
 // But principal : faire varier aléatoirement la sensibilité KovaaK's (cm/360)
 // toutes les N minutes, en ne changeant QUE le DPI de la souris.
@@ -11,7 +11,16 @@
 //     pour ne pas figer la fenêtre (la détection Logitech peut prendre 1-3 s) ;
 //   - le worker écrit dans le journal via logMsg() -> g_logSink -> PostMessage(WM_APP_LOG) ;
 //   - quand le travail est fini, WM_APP_DONE exécute la suite sur le thread de la fenêtre ;
-//   - un timer Windows (SetTimer, 1 s) gère le compte à rebours des changements.
+//   - un timer Windows (SetTimer, 1 s) gère le compte à rebours des changements ;
+//   - option "Sync base with KovaaK's" : la sensi de base est lue dans le fichier
+//     PrimaryUserSettings.json de KovaaK's (trouvé via Steam, ou choisi avec Browse).
+//     Le fichier est surveillé chaque seconde : une sensi changée en jeu est reprise ici ;
+//   - overlay dans KovaaK's : l'appli publie l'état de la session dans une mémoire
+//     partagée (OverlayShared.h) et injecte KvkSensRandomizer_overlay.dll dans le jeu, qui
+//     l'affiche par-dessus l'image (MinHook + ImGui). Ctrl+Shift+O l'affiche/le masque ;
+//   - option "Only while KovaaK's is running" : à chaque seconde on regarde si le
+//     processus KovaaK's existe (CreateToolhelp32Snapshot). S'il est fermé, la souris
+//     revient au DPI de base et la session attend son prochain lancement.
 //
 // Doc Win32 : https://learn.microsoft.com/windows/win32/controls/window-controls
 
@@ -20,10 +29,16 @@
 #endif
 #include <windows.h>
 #include <commctrl.h>
+#include <tlhelp32.h>
+#include <commdlg.h>
+#include <shlobj.h>
 
 #include "../core/BackendRegistry.h"
 #include "../core/Verbose.h"
 #include "../hid/HidDevice.h"
+#include "../kovaaks/KovaaksConfig.h"
+#include "../overlay/Injector.h"
+#include "../overlay/OverlayShared.h"
 
 #include <atomic>
 #include <cmath>
@@ -31,6 +46,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <cwchar>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -45,11 +61,13 @@ namespace {
 enum : int {
     ID_COMBO = 100, ID_REFRESH, ID_DESC,
     ID_GET, ID_STATE, ID_DPI_EDIT, ID_DPI_SET, ID_RANGES,
+    ID_KV_SYNC, ID_KV_BROWSE, ID_KV_INFO,
     ID_BASE_CM, ID_BASE_DPI,
-    ID_MODE_RANGE, ID_RANGE_MIN, ID_RANGE_MAX,
-    ID_MODE_PERCENT, ID_PERCENT,
-    ID_INTERVAL, ID_START, ID_STOP, ID_CHANGE_NOW,
-    ID_SESSION_STATE, ID_CM_RESULT,
+    ID_MODE_VARIATION, ID_VARIATION,
+    ID_MODE_PERCENT, ID_PERCENT, ID_MIN_CHANGE,
+    ID_INTERVAL, ID_START, ID_CHANGE_NOW,
+    ID_ONLY_KOVAAKS, ID_SESSION_STATE, ID_CM_RESULT,
+    ID_OV_SHOW, ID_OV_CORNER, ID_OV_SIZE, ID_OV_COUNTDOWN, ID_OV_CM, ID_OV_DPI, ID_OV_BASE, ID_OV_STATUS,
     ID_MODE_ONBOARD, ID_MODE_HOST, ID_MODE_STATE,
     ID_VERBOSE, ID_DUMP, ID_CLEAR, ID_LOG,
 };
@@ -57,6 +75,12 @@ enum : int {
 constexpr UINT WM_APP_LOG = WM_APP + 1;   // lParam = std::string*
 constexpr UINT WM_APP_DONE = WM_APP + 2;  // lParam = std::function<void()>*
 constexpr UINT_PTR TIMER_SESSION = 1;
+constexpr UINT_PTR TIMER_KOVAAKS = 2;  // surveillance du fichier de réglages KovaaK's + overlay
+constexpr int HOTKEY_OVERLAY = 1;      // Ctrl+Shift+O : afficher / masquer l'overlay
+constexpr int HOTKEY_SESSION = 2;      // Ctrl+Shift+F9 : démarrer / arrêter le timer
+#ifndef MOD_NOREPEAT
+#define MOD_NOREPEAT 0x4000
+#endif
 
 HWND g_hwnd = nullptr;
 HFONT g_font = nullptr, g_mono = nullptr;
@@ -67,14 +91,33 @@ std::vector<std::unique_ptr<IMouseBackend>> g_mice;
 // Session de variation automatique
 struct Session {
     bool running = false;
+    bool waiting = true;  // en attente de KovaaK's (ou pas encore démarrée)
     double baseCm = 40;   // cm/360 configuré dans KovaaK's
     int baseDpi = 1600;   // DPI configuré dans KovaaK's (= DPI de départ de la souris)
-    double minCm = 40, maxCm = 47;
+    // Variation autour de la base : ± variationCm (en cm/360) ou ± percent (%).
+    // La plage [minCm, maxCm] est recalculée à chaque changement de base.
+    bool usePercent = false;
+    double variationCm = 5;
+    double minChangeCm = 1;  // écart minimal entre deux sensis successives
+    double percent = 10;
+    double minCm = 35, maxCm = 45;
     int intervalSec = 600;
     int secondsLeft = 0;
     double currentCm = 0;
-    int currentDpi = 0;
+    int currentDpi = 0;   // 0 = inconnu
 } g_session;
+
+// Fichier de réglages KovaaK's suivi par "Sync base with KovaaK's"
+struct KovaaksWatch {
+    std::wstring path;
+    FILETIME lastWrite{};
+    ULONGLONG lastSearch = 0;   // dernière recherche automatique (GetTickCount64)
+    std::string lastError;
+} g_kv;
+
+// Noms d'exe de KovaaK's : le lanceur Steam "FPSAimTrainer.exe" démarre
+// "FPSAimTrainer-Win64-Shipping.exe". On cherche donc ce préfixe.
+constexpr const wchar_t* KOVAAKS_EXE_PREFIX = L"FPSAimTrainer";
 
 // --- Petits utilitaires ------------------------------------------------------
 int S(int v) { return static_cast<int>(v * g_scale + 0.5); }
@@ -119,6 +162,48 @@ std::string timestamp() {
     return fmt("[%02d:%02d:%02d] ", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
 }
 
+// --- Réglages persistants : %APPDATA%\KvkSensRandomizer\settings.ini ---------
+// Les réglages de l'ancienne version (%APPDATA%\mousedpi\mousedpi.ini) sont repris
+// automatiquement tant que la nouvelle version ne les a pas encore enregistrés.
+std::wstring appDataDir() {
+    wchar_t* appdata = nullptr;
+    std::wstring path;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata))) path = appdata;
+    CoTaskMemFree(appdata);
+    return path;
+}
+std::wstring iniPath() {
+    std::wstring dir = appDataDir() + L"\\KvkSensRandomizer";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir + L"\\settings.ini";
+}
+std::wstring loadSetting(const wchar_t* key, const wchar_t* def = L"") {
+    wchar_t buf[1024] = {};
+    const wchar_t* missing = L"\x01";
+    GetPrivateProfileStringW(L"KvkSensRandomizer", key, missing, buf, 1024, iniPath().c_str());
+    if (wcscmp(buf, missing) != 0) return buf;
+    std::wstring oldIni = appDataDir() + L"\\mousedpi\\mousedpi.ini";
+    GetPrivateProfileStringW(L"mousedpi", key, def, buf, 1024, oldIni.c_str());
+    return buf;
+}
+void saveSetting(const wchar_t* key, const std::wstring& value) {
+    WritePrivateProfileStringW(L"KvkSensRandomizer", key, value.c_str(), iniPath().c_str());
+}
+
+// Parcourt la liste des processus (doc : "Taking a Snapshot and Viewing Processes").
+bool isKovaaksRunning() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    bool found = false;
+    size_t n = wcslen(KOVAAKS_EXE_PREFIX);
+    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
+        found = _wcsnicmp(pe.szExeFile, KOVAAKS_EXE_PREFIX, n) == 0;
+    CloseHandle(snap);
+    return found;
+}
+
 void appendLog(const std::string& text) {
     std::wstring w;
     for (wchar_t c : widen(text)) {  // l'EDIT Win32 veut des \r\n
@@ -148,11 +233,16 @@ void updateControls() {
     const int always[] = {ID_REFRESH, ID_GET, ID_DPI_SET, ID_MODE_ONBOARD, ID_MODE_HOST, ID_DUMP, ID_CHANGE_NOW};
     for (int id : always) EnableWindow(item(id), !busy);
     // Pendant une session, on fige la souris et les réglages de base.
-    const int config[] = {ID_COMBO, ID_BASE_CM, ID_BASE_DPI, ID_MODE_RANGE, ID_RANGE_MIN, ID_RANGE_MAX,
-                          ID_MODE_PERCENT, ID_PERCENT, ID_INTERVAL};
+    const int config[] = {ID_COMBO, ID_MODE_VARIATION, ID_VARIATION, ID_MODE_PERCENT, ID_PERCENT, ID_MIN_CHANGE,
+                          ID_INTERVAL};
     for (int id : config) EnableWindow(item(id), !busy && !run);
-    EnableWindow(item(ID_START), !busy && !run);
-    EnableWindow(item(ID_STOP), !busy && run);
+    // Base synchronisée avec KovaaK's : champs remplis automatiquement, donc en lecture seule.
+    bool synced = SendMessageW(item(ID_KV_SYNC), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    EnableWindow(item(ID_BASE_CM), !busy && !run && !synced);
+    EnableWindow(item(ID_BASE_DPI), !busy && !run && !synced);
+    // Un seul bouton qui bascule entre Start et Stop
+    EnableWindow(item(ID_START), !busy);
+    SetWindowTextW(item(ID_START), run ? L"Stop  (Ctrl+Shift+F9)" : L"Start  (Ctrl+Shift+F9)");
 }
 
 // Lance `work` dans un thread, puis `done` sur le thread de la fenêtre.
@@ -183,12 +273,16 @@ bool withMouse(std::function<void(IMouseBackend&)> work, std::function<void()> d
 }
 
 // --- Souris : détection, lecture, réglage ------------------------------------
+void onGet();
+
+// Nouvelle souris sélectionnée : on affiche sa description et on lit son état.
 void refreshDescription() {
     IMouseBackend* m = selectedMouse();
     setText(ID_DESC, m ? m->description() : "");
     setText(ID_STATE, "—");
     setText(ID_RANGES, "");
     setText(ID_MODE_STATE, "");
+    if (m) onGet();
 }
 
 void onRefresh() {
@@ -282,20 +376,163 @@ void onDump() {
     });
 }
 
+// --- Overlay dans KovaaK's --------------------------------------------------------
+struct OverlayState {
+    HANDLE mapping = nullptr;
+    OverlayData* data = nullptr;   // mémoire partagée lue par la DLL
+    unsigned long pid = 0;         // processus KovaaK's vu en dernier
+    ULONGLONG firstSeen = 0;       // moment où il a été détecté
+    unsigned long injectedPid = 0; // processus dans lequel la DLL est chargée
+    unsigned long failedPid = 0;   // évite de réessayer en boucle après un échec
+    const OverlayStatus* status = nullptr;  // retour de la DLL (diagnostic)
+    uint64_t lastPresent = 0;      // pour vérifier que le jeu affiche encore des images
+} g_ov;
+
+const float OVERLAY_SCALES[] = {1.0f, 1.3f, 1.7f};  // Small / Normal / Large
+
+void openOverlayShared() {
+    g_ov.mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(OverlayData),
+                                      OVERLAY_SHARED_NAME);
+    if (g_ov.mapping)
+        g_ov.data = static_cast<OverlayData*>(MapViewOfFile(g_ov.mapping, FILE_MAP_WRITE, 0, 0, sizeof(OverlayData)));
+}
+
+int comboIndex(int id) { return (int)SendMessageW(item(id), CB_GETCURSEL, 0, 0); }
+
+// Publie l'état actuel pour la DLL (appelé chaque seconde et à chaque changement).
+void writeOverlayData() {
+    if (!g_ov.data) return;
+    const Session& s = g_session;
+    OverlayData d{};
+    d.magic = OVERLAY_MAGIC;
+    d.version = OVERLAY_VERSION;
+    d.heartbeat = GetTickCount64();
+    d.visible = isChecked(ID_OV_SHOW);
+    d.showCountdown = isChecked(ID_OV_COUNTDOWN);
+    d.showCm360 = isChecked(ID_OV_CM);
+    d.showDpi = isChecked(ID_OV_DPI);
+    d.showBase = isChecked(ID_OV_BASE);
+    int corner = comboIndex(ID_OV_CORNER), size = comboIndex(ID_OV_SIZE);
+    d.corner = corner < 0 ? CornerTopRight : (uint32_t)corner;
+    d.scale = OVERLAY_SCALES[size < 0 || size > 2 ? 1 : size];
+    d.session = !s.running ? SessionStopped : s.waiting ? SessionWaiting : SessionRunning;
+    d.secondsLeft = s.secondsLeft;
+    d.dpi = s.currentDpi;
+    d.cm360 = (float)s.currentCm;
+    d.baseCm = (float)s.baseCm;
+    d.baseDpi = s.baseDpi;
+    *g_ov.data = d;
+}
+
+std::wstring overlayDllPath() {
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring path = exe;
+    size_t slash = path.find_last_of(L"\\/");
+    return (slash == std::wstring::npos ? L"" : path.substr(0, slash + 1)) + OVERLAY_DLL_NAME;
+}
+
+// Lit le statut publié par la DLL et le résume dans la ligne d'état.
+std::string overlayStatusText() {
+    if (!g_ov.status) {
+        HANDLE m = OpenFileMappingW(FILE_MAP_READ, FALSE, OVERLAY_STATUS_NAME);
+        if (m) g_ov.status = static_cast<const OverlayStatus*>(MapViewOfFile(m, FILE_MAP_READ, 0, 0, sizeof(OverlayStatus)));
+        if (!g_ov.status) return "Overlay loaded (no status yet)";
+    }
+    const OverlayStatus& st = *g_ov.status;
+    if (st.error[0]) return std::string("Overlay error: ") + st.error;
+    if (!st.hooksInstalled) return "Overlay starting...";
+    uint64_t frames = st.presentCount + st.present1Count;
+    bool gameDrawing = frames != g_ov.lastPresent;
+    g_ov.lastPresent = frames;
+    if (frames == 0) return st.d3d12Loaded ? "No D3D11 frames: KovaaK's runs in DX12?" : "Overlay hooked, waiting for frames";
+    if (!gameDrawing) return "Overlay hooked (game not drawing)";
+    if (!g_session.running || g_session.waiting) return "Overlay ready: shows during a session";
+    return fmt("Overlay active (%llu frames drawn)", (unsigned long long)st.drawnCount);
+}
+
+// Chaque seconde : publie les données et injecte la DLL dans KovaaK's si besoin.
+void overlayTick() {
+    writeOverlayData();
+    if (!isChecked(ID_OV_SHOW)) { setText(ID_OV_STATUS, "Overlay hidden"); return; }
+
+    unsigned long pid = findProcessId(KOVAAKS_GAME_EXE);
+    if (!pid) {
+        g_ov.pid = 0;
+        setText(ID_OV_STATUS, "Waiting for KovaaK's");
+        return;
+    }
+    if (pid == g_ov.injectedPid) { setText(ID_OV_STATUS, overlayStatusText()); return; }
+    if (pid != g_ov.pid) { g_ov.pid = pid; g_ov.firstSeen = GetTickCount64(); }
+
+    // On laisse au jeu quelques secondes pour démarrer avant d'injecter.
+    if (GetTickCount64() - g_ov.firstSeen < 5000) { setText(ID_OV_STATUS, "KovaaK's found, starting overlay..."); return; }
+    if (isModuleLoaded(pid, OVERLAY_DLL_NAME)) {  // déjà injectée (appli relancée)
+        g_ov.injectedPid = pid;
+        setText(ID_OV_STATUS, overlayStatusText());
+        return;
+    }
+    if (pid == g_ov.failedPid) return;
+
+    std::string error;
+    if (injectDll(pid, overlayDllPath(), error)) {
+        g_ov.injectedPid = pid;
+        setText(ID_OV_STATUS, "Overlay loaded");
+        appendLog(timestamp() + "Overlay loaded into KovaaK's (it shows while a session is running)\n");
+    } else {
+        g_ov.failedPid = pid;
+        setText(ID_OV_STATUS, "Overlay failed (see log)");
+        appendLog("Overlay injection failed: " + error + "\n");
+    }
+}
+
+void saveOverlaySettings() {
+    saveSetting(L"OverlayShow", isChecked(ID_OV_SHOW) ? L"1" : L"0");
+    saveSetting(L"OverlayCountdown", isChecked(ID_OV_COUNTDOWN) ? L"1" : L"0");
+    saveSetting(L"OverlayCm360", isChecked(ID_OV_CM) ? L"1" : L"0");
+    saveSetting(L"OverlayDpi", isChecked(ID_OV_DPI) ? L"1" : L"0");
+    saveSetting(L"OverlayBase", isChecked(ID_OV_BASE) ? L"1" : L"0");
+    saveSetting(L"OverlayCorner", std::to_wstring(comboIndex(ID_OV_CORNER)));
+    saveSetting(L"OverlaySize", std::to_wstring(comboIndex(ID_OV_SIZE)));
+}
+
+void onOverlayOption() {
+    saveOverlaySettings();
+    overlayTick();
+}
+
+void toggleOverlayVisible() {
+    bool show = !isChecked(ID_OV_SHOW);
+    SendMessageW(item(ID_OV_SHOW), BM_SETCHECK, show ? BST_CHECKED : BST_UNCHECKED, 0);
+    appendLog(timestamp() + (show ? "Overlay shown (Ctrl+Shift+O)\n" : "Overlay hidden (Ctrl+Shift+O)\n"));
+    onOverlayOption();
+}
+
 // --- Session de variation de sensibilité --------------------------------------
 std::string formatCountdown(int sec) { return fmt("%02d:%02d", sec / 60, sec % 60); }
 
 void updateSessionState() {
     const Session& s = g_session;
     std::string text;
-    if (s.running) {
-        text = fmt("Running: %.1f-%.1f cm/360, every %s", s.minCm, s.maxCm, formatCountdown(s.intervalSec).c_str());
+    if (s.running && s.waiting) {
+        text = fmt("Waiting for KovaaK's   ·   mouse at base: %.1f cm/360 (%d DPI)", s.baseCm, s.baseDpi);
+    } else if (s.running) {
+        text = fmt("Running: %.2f-%.2f cm/360, every %s", s.minCm, s.maxCm, formatCountdown(s.intervalSec).c_str());
         if (s.currentDpi) text += fmt("   ·   Now %.2f cm/360 (%d DPI)", s.currentCm, s.currentDpi);
         text += "   ·   Next in " + formatCountdown(s.secondsLeft < 0 ? 0 : s.secondsLeft);
     } else {
         text = "Stopped";
     }
     setText(ID_SESSION_STATE, text);
+    writeOverlayData();
+}
+
+// Plage de tirage autour de la base : base ± variation (cm/360) ou base ± pourcentage.
+void computeRange(Session& s) {
+    double delta = s.usePercent ? s.baseCm * s.percent / 100 : s.variationCm;
+    s.minCm = s.baseCm - delta;
+    s.maxCm = s.baseCm + delta;
+    if (s.minCm < 1) s.minCm = 1;  // garde-fou : jamais moins de 1 cm/360
 }
 
 // Lit les réglages de la fenêtre dans `s`. Retourne false (et journalise) si invalide.
@@ -304,17 +541,22 @@ bool readSessionSettings(Session& s) {
     s.baseDpi = (int)getNumber(ID_BASE_DPI, 0);
     if (s.baseCm <= 0 || s.baseDpi <= 0) { appendLog("Invalid base sensitivity.\n"); return false; }
 
-    if (isChecked(ID_MODE_PERCENT)) {
-        double p = getNumber(ID_PERCENT, 0);
-        if (p <= 0 || p >= 90) { appendLog("Percentage must be between 0 and 90.\n"); return false; }
-        s.minCm = s.baseCm * (1 - p / 100);
-        s.maxCm = s.baseCm * (1 + p / 100);
+    s.usePercent = isChecked(ID_MODE_PERCENT);
+    if (s.usePercent) {
+        s.percent = getNumber(ID_PERCENT, 0);
+        if (s.percent <= 0 || s.percent >= 90) { appendLog("Percentage must be between 0 and 90.\n"); return false; }
     } else {
-        s.minCm = getNumber(ID_RANGE_MIN, 0);
-        s.maxCm = getNumber(ID_RANGE_MAX, 0);
-        if (s.minCm <= 0 || s.maxCm <= 0) { appendLog("Invalid range.\n"); return false; }
-        if (s.maxCm < s.minCm) std::swap(s.minCm, s.maxCm);
+        s.variationCm = getNumber(ID_VARIATION, 0);
+        if (s.variationCm <= 0 || s.variationCm >= s.baseCm) {
+            appendLog("Variation must be greater than 0 and smaller than the base cm/360.\n");
+            return false;
+        }
     }
+    computeRange(s);
+    s.minChangeCm = getNumber(ID_MIN_CHANGE, 0);  // 0 = pas de contrainte
+    if (s.minChangeCm > (s.maxCm - s.minCm) / 2)
+        appendLog(fmt("Note: a min. change of %.1f cm/360 is large for a %.1f-%.1f range: picks will often "
+                      "jump between the two ends.\n", s.minChangeCm, s.minCm, s.maxCm));
     double minutes = getNumber(ID_INTERVAL, 0);
     if (minutes <= 0) { appendLog("Invalid interval.\n"); return false; }
     s.intervalSec = (int)std::lround(minutes * 60);
@@ -327,9 +569,19 @@ void changeSensitivity() {
     Session cfg = g_session;
     if (!g_session.running && !readSessionSettings(cfg)) return;
 
+    // Tirage au dixième de cm, assez loin de la sensi précédente pour que le
+    // changement se sente (au premier tirage, "précédente" = la base).
     static std::mt19937 rng{std::random_device{}()};
-    double target = std::uniform_real_distribution<double>(cfg.minCm, cfg.maxCm)(rng);
-    target = std::round(target * 10) / 10;
+    std::uniform_real_distribution<double> dist(cfg.minCm, cfg.maxCm);
+    double previous = g_session.currentCm > 0 ? g_session.currentCm : cfg.baseCm;
+    auto pick = [&] { return std::round(dist(rng) * 10) / 10; };
+    double target = pick();
+    for (int i = 0; i < 200 && std::fabs(target - previous) < cfg.minChangeCm; ++i) target = pick();
+    if (std::fabs(target - previous) < cfg.minChangeCm) {
+        // Plage trop étroite pour l'écart demandé : on prend la borne la plus éloignée.
+        target = (cfg.maxCm - previous) >= (previous - cfg.minCm) ? cfg.maxCm : cfg.minCm;
+        target = std::round(target * 10) / 10;
+    }
     double exact = dpiForCm360(cfg.baseCm, cfg.baseDpi, target);
 
     applyDpi(exact, [cfg, target, exact](int dpi) {
@@ -347,60 +599,214 @@ void changeSensitivity() {
     });
 }
 
+// Remet la souris au DPI de base (sensi de base dans KovaaK's).
+bool restoreBaseDpi(const char* reason, std::function<void()> after = {}) {
+    int base = g_session.baseDpi;
+    double baseCm = g_session.baseCm;
+    std::string why = reason;
+    return applyDpi(base, [base, baseCm, why, after](int dpi) {
+        if (dpi) {
+            g_session.currentDpi = dpi;
+            g_session.currentCm = baseCm;
+            appendLog(timestamp() + fmt("%s: mouse back to %d DPI (%.1f cm/360)\n", why.c_str(), dpi, baseCm));
+        } else {
+            appendLog(fmt("Could not restore %d DPI: set it manually.\n", base));
+        }
+        updateSessionState();
+        if (after) after();
+    });
+}
+
+// Appelé chaque seconde pendant une session (et au démarrage).
+void sessionTick() {
+    Session& s = g_session;
+    if (!s.running) return;
+    bool gated = isChecked(ID_ONLY_KOVAAKS);
+    bool active = !gated || isKovaaksRunning();
+
+    if (!active) {
+        if (!s.waiting) {
+            s.waiting = true;
+            appendLog(timestamp() + "KovaaK's is not running: waiting for it.\n");
+        }
+        // Tant qu'on attend, la souris doit être au DPI de base (réessaie si occupé).
+        if (s.currentDpi != s.baseDpi && !g_busy) restoreBaseDpi("KovaaK's closed");
+        updateSessionState();
+        return;
+    }
+
+    if (s.waiting) {
+        if (g_busy) return;  // on réessaiera à la prochaine seconde
+        s.waiting = false;
+        if (gated) appendLog(timestamp() + "KovaaK's detected: randomizer active.\n");
+        s.secondsLeft = s.intervalSec;
+        changeSensitivity();  // premier changement tout de suite
+        updateSessionState();
+        return;
+    }
+
+    if (s.secondsLeft > 0) --s.secondsLeft;
+    if (s.secondsLeft <= 0 && !g_busy) {
+        s.secondsLeft = s.intervalSec;
+        changeSensitivity();
+    }
+    updateSessionState();
+}
+
 void onStart() {
     Session s;
     if (!readSessionSettings(s)) return;
     if (!selectedMouse()) { appendLog("No mouse selected: click \"Search\".\n"); return; }
     s.running = true;
+    s.waiting = true;
     s.secondsLeft = s.intervalSec;
     g_session = s;
-    appendLog(timestamp() + fmt("Session started: base %.1f cm/360 at %d DPI, range %.1f-%.1f cm/360, every %s\n",
-                                s.baseCm, s.baseDpi, s.minCm, s.maxCm, formatCountdown(s.intervalSec).c_str()));
+    appendLog(timestamp() + fmt("Session started: base %.2f cm/360 at %d DPI, range %.2f-%.2f cm/360, every %s%s\n",
+                                s.baseCm, s.baseDpi, s.minCm, s.maxCm, formatCountdown(s.intervalSec).c_str(),
+                                isChecked(ID_ONLY_KOVAAKS) ? ", only while KovaaK's is running" : ""));
     SetTimer(g_hwnd, TIMER_SESSION, 1000, nullptr);
     updateControls();
-    updateSessionState();
-    changeSensitivity();  // premier changement tout de suite
+    sessionTick();
 }
 
-// Arrête la session et remet la souris au DPI de base (sensi de base dans KovaaK's).
+// Arrête la session et remet la souris au DPI de base.
 void onStop(std::function<void()> afterRestore = {}) {
     KillTimer(g_hwnd, TIMER_SESSION);
     bool wasRunning = g_session.running;
     g_session.running = false;
     updateControls();
     updateSessionState();
-    if (!wasRunning) { if (afterRestore) afterRestore(); return; }
-
-    int base = g_session.baseDpi;
-    double baseCm = g_session.baseCm;
-    bool started = applyDpi(base, [base, baseCm, afterRestore](int dpi) {
-        if (dpi) appendLog(timestamp() + fmt("Session stopped: mouse back to %d DPI (%.1f cm/360)\n", dpi, baseCm));
-        else appendLog(fmt("Could not restore %d DPI: set it manually.\n", base));
+    if (!wasRunning || g_session.currentDpi == g_session.baseDpi) {
+        if (wasRunning) appendLog(timestamp() + "Session stopped.\n");
         if (afterRestore) afterRestore();
-    });
-    if (!started && afterRestore) afterRestore();
+        return;
+    }
+    if (!restoreBaseDpi("Session stopped", afterRestore) && afterRestore) afterRestore();
 }
 
-void onTimer() {
-    if (!g_session.running) return;
-    if (g_session.secondsLeft > 0) --g_session.secondsLeft;
-    if (g_session.secondsLeft <= 0 && !g_busy) {
-        g_session.secondsLeft = g_session.intervalSec;
-        changeSensitivity();
+void onTimer() { sessionTick(); }
+
+// Bouton Start/Stop ou raccourci Ctrl+Shift+F9.
+void toggleSession(bool fromHotkey) {
+    if (g_busy) {  // une commande est en cours vers la souris : on ne coupe pas au milieu
+        if (fromHotkey) appendLog("Busy talking to the mouse: press Ctrl+Shift+F9 again in a second.\n");
+        return;
     }
-    updateSessionState();
+    if (fromHotkey) appendLog(timestamp() + (g_session.running ? "Ctrl+Shift+F9: stop\n" : "Ctrl+Shift+F9: start\n"));
+    if (g_session.running) onStop();
+    else onStart();
 }
 
 void onChangeNow() {
+    if (g_session.running && g_session.waiting) {
+        appendLog("Waiting for KovaaK's: no change while it is closed.\n");
+        return;
+    }
     if (g_session.running) g_session.secondsLeft = g_session.intervalSec;  // repart pour un intervalle complet
     changeSensitivity();
+}
+
+// --- Synchronisation de la base avec KovaaK's -----------------------------------
+bool syncEnabled() { return isChecked(ID_KV_SYNC); }
+
+// La base a changé dans KovaaK's : on met à jour les champs et la session en cours.
+void onBaseChanged(double cm, int dpi) {
+    SetWindowTextW(item(ID_BASE_CM), widen(fmt("%.2f", cm)).c_str());
+    SetWindowTextW(item(ID_BASE_DPI), std::to_wstring(dpi).c_str());
+    Session& s = g_session;
+    if (!s.running) return;
+    if (std::fabs(s.baseCm - cm) < 0.005 && s.baseDpi == dpi) return;
+    s.baseCm = cm;
+    s.baseDpi = dpi;
+    computeRange(s);  // la plage suit toujours la nouvelle base
+    appendLog(timestamp() + fmt("New base from KovaaK's: %.2f cm/360 at %d DPI (range %.2f-%.2f cm/360)\n", cm, dpi,
+                                s.minCm, s.maxCm));
+    // Session active : nouveau tirage à la prochaine seconde. En attente : la souris
+    // sera remise au nouveau DPI de base par sessionTick().
+    if (!s.waiting) s.secondsLeft = 0;
+    updateSessionState();
+}
+
+// Vérifie le fichier de réglages (appelé chaque seconde, ou forcé).
+void checkKovaaksFile(bool force) {
+    if (!syncEnabled()) return;
+
+    if (g_kv.path.empty()) {
+        // Recherche automatique, au plus toutes les 10 secondes
+        ULONGLONG now = GetTickCount64();
+        if (!force && now - g_kv.lastSearch < 10000) return;
+        g_kv.lastSearch = now;
+        g_kv.path = findKovaaksSettingsFile();
+        if (g_kv.path.empty()) {
+            setText(ID_KV_INFO, "KovaaK's not found: use Browse to pick PrimaryUserSettings.json");
+            return;
+        }
+        saveSetting(L"KovaaksSettings", g_kv.path);
+        appendLog("KovaaK's settings found: " + narrow(g_kv.path) + "\n");
+        force = true;
+    }
+
+    WIN32_FILE_ATTRIBUTE_DATA attr{};
+    if (!GetFileAttributesExW(g_kv.path.c_str(), GetFileExInfoStandard, &attr)) {
+        setText(ID_KV_INFO, "Cannot access " + narrow(g_kv.path) + " (use Browse)");
+        return;
+    }
+    if (!force && CompareFileTime(&attr.ftLastWriteTime, &g_kv.lastWrite) == 0) return;  // inchangé
+    g_kv.lastWrite = attr.ftLastWriteTime;
+
+    KovaaksSens k = readKovaaksSens(g_kv.path);
+    if (!k.ok) {
+        // Fichier en cours d'écriture par le jeu ? On réessaiera au prochain changement.
+        setText(ID_KV_INFO, "KovaaK's: " + k.error);
+        if (k.error != g_kv.lastError) appendLog("KovaaK's settings: " + k.error + "\n");
+        g_kv.lastError = k.error;
+        g_kv.lastWrite = {};  // force une relecture à la prochaine seconde
+        return;
+    }
+    g_kv.lastError.clear();
+    setText(ID_KV_INFO, fmt("KovaaK's: %.4g (%s), %d DPI  ->  %.2f cm/360", k.sens, k.scale.c_str(), k.dpi, k.cm360));
+
+    double fieldCm = getNumber(ID_BASE_CM, 0);
+    int fieldDpi = (int)getNumber(ID_BASE_DPI, 0);
+    bool changed = std::fabs(fieldCm - k.cm360) >= 0.005 || fieldDpi != k.dpi;
+    if (changed || g_session.running) onBaseChanged(k.cm360, k.dpi);
+}
+
+void onSyncToggled() {
+    bool on = syncEnabled();
+    saveSetting(L"SyncBase", on ? L"1" : L"0");
+    updateControls();
+    if (on) checkKovaaksFile(true);
+    else setText(ID_KV_INFO, "Base set manually");
+}
+
+void onBrowseKovaaks() {
+    wchar_t file[MAX_PATH] = L"PrimaryUserSettings.json";
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hwnd;
+    ofn.lpstrFilter = L"KovaaK's settings (PrimaryUserSettings.json)\0PrimaryUserSettings.json\0JSON files\0*.json\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrTitle = L"Select KovaaK's PrimaryUserSettings.json (FPSAimTrainer\\Saved\\SaveGames)";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) return;
+    g_kv.path = file;
+    g_kv.lastWrite = {};
+    saveSetting(L"KovaaksSettings", g_kv.path);
+    appendLog("KovaaK's settings file: " + narrow(g_kv.path) + "\n");
+    if (!syncEnabled()) {
+        SendMessageW(item(ID_KV_SYNC), BM_SETCHECK, BST_CHECKED, 0);
+        onSyncToggled();
+    } else {
+        checkKovaaksFile(true);
+    }
 }
 
 void updateModeFields() {
     bool percent = isChecked(ID_MODE_PERCENT);
     if (g_session.running) return;
-    EnableWindow(item(ID_RANGE_MIN), !percent);
-    EnableWindow(item(ID_RANGE_MAX), !percent);
+    EnableWindow(item(ID_VARIATION), !percent);
     EnableWindow(item(ID_PERCENT), percent);
 }
 
@@ -436,48 +842,99 @@ void createControls() {
     button(L"Apply", 205, 121, 100, ID_DPI_SET);
     label(L"", 20, 150, 605, ID_RANGES);
 
-    group(L"KovaaK's sensitivity (in-game settings stay unchanged)", 8, 190, 630, 200);
-    label(L"Base:", 20, 212, 70);
-    edit(L"40", 95, 212, 55, ID_BASE_CM);
-    label(L"cm/360 at", 157, 212, 60);
-    edit(L"1600", 220, 212, 60, ID_BASE_DPI);
-    label(L"DPI  (same values as in KovaaK's)", 287, 212, 300);
+    group(L"KovaaK's sensitivity (in-game settings stay unchanged)", 8, 190, 630, 270);
+    add(L"BUTTON", L"Sync base with KovaaK's settings", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 212, 300, 22, ID_KV_SYNC);
+    button(L"Browse...", 500, 210, 125, ID_KV_BROWSE);
+    label(L"", 20, 236, 605, ID_KV_INFO);
 
-    radio(L"Range:", 20, 242, 72, ID_MODE_RANGE, true);
-    edit(L"40", 95, 242, 55, ID_RANGE_MIN);
-    label(L"to", 157, 242, 20);
-    edit(L"47", 180, 242, 55, ID_RANGE_MAX);
-    label(L"cm/360", 242, 242, 60);
+    label(L"Base:", 20, 262, 70);
+    edit(L"40", 95, 262, 55, ID_BASE_CM);
+    label(L"cm/360 at", 157, 262, 60);
+    edit(L"1600", 220, 262, 60, ID_BASE_DPI);
+    label(L"DPI  (same values as in KovaaK's)", 287, 262, 300);
 
-    radio(L"Percent:", 20, 272, 72, ID_MODE_PERCENT, false);
-    label(L"±", 98, 272, 12);
-    edit(L"10", 112, 272, 45, ID_PERCENT);
-    label(L"% around the base", 162, 272, 200);
+    radio(L"Variation:", 20, 292, 72, ID_MODE_VARIATION, true);
+    label(L"±", 98, 292, 12);
+    edit(L"5", 112, 292, 45, ID_VARIATION);
+    label(L"cm/360 around the base", 162, 292, 160);
+    label(L"Min. change:", 335, 292, 85);
+    edit(L"1", 422, 292, 45, ID_MIN_CHANGE);
+    label(L"cm/360 between two picks", 472, 292, 160);
 
-    label(L"Every", 20, 302, 70);
-    edit(L"10", 95, 302, 55, ID_INTERVAL);
-    label(L"minutes", 157, 302, 60);
-    button(L"Start", 260, 301, 110, ID_START);
-    button(L"Stop", 380, 301, 110, ID_STOP);
-    button(L"Change now", 500, 301, 125, ID_CHANGE_NOW);
+    radio(L"Percent:", 20, 322, 72, ID_MODE_PERCENT, false);
+    label(L"±", 98, 322, 12);
+    edit(L"10", 112, 322, 45, ID_PERCENT);
+    label(L"% around the base", 162, 322, 300);
 
-    label(L"Stopped", 20, 332, 605, ID_SESSION_STATE);
-    label(L"", 20, 356, 605, ID_CM_RESULT);
+    label(L"Every", 20, 352, 70);
+    edit(L"10", 95, 352, 55, ID_INTERVAL);
+    label(L"minutes", 157, 352, 60);
+    button(L"Start  (Ctrl+Shift+F9)", 260, 351, 230, ID_START);
+    button(L"Change now", 500, 351, 125, ID_CHANGE_NOW);
 
-    group(L"Profiles (Logitech)", 8, 398, 630, 60);
-    button(L"Onboard mode", 20, 420, 140, ID_MODE_ONBOARD);
-    button(L"Host mode", 170, 420, 140, ID_MODE_HOST);
-    label(L"", 320, 420, 305, ID_MODE_STATE);
+    add(L"BUTTON", L"Only while KovaaK's is running (back to base DPI when it closes)",
+        BS_AUTOCHECKBOX | WS_TABSTOP, 20, 382, 500, 22, ID_ONLY_KOVAAKS);
+    label(L"Stopped", 20, 408, 605, ID_SESSION_STATE);
+    label(L"", 20, 432, 605, ID_CM_RESULT);
 
-    add(L"BUTTON", L"Show packets (verbose)", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 470, 260, 22, ID_VERBOSE);
-    button(L"Dump HID", 400, 468, 110, ID_DUMP);
-    button(L"Clear", 520, 468, 110, ID_CLEAR);
-    HWND log = add(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL, 8, 500,
-                   630, 222, ID_LOG, WS_EX_CLIENTEDGE);
+    group(L"In-game overlay (KovaaK's)", 8, 468, 630, 86);
+    auto check = [](const wchar_t* t, int x, int y, int w, int id) {
+        add(L"BUTTON", t, BS_AUTOCHECKBOX | WS_TABSTOP, x, y, w, 22, id);
+    };
+    check(L"Show in KovaaK's  (Ctrl+Shift+O)", 20, 490, 250, ID_OV_SHOW);
+    label(L"Corner:", 290, 488, 50);
+    HWND corner = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 343, 488, 115, 200, ID_OV_CORNER);
+    for (const wchar_t* c : {L"Top left", L"Top right", L"Bottom left", L"Bottom right"})
+        SendMessageW(corner, CB_ADDSTRING, 0, (LPARAM)c);
+    label(L"Size:", 470, 488, 35);
+    HWND size = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 508, 488, 117, 200, ID_OV_SIZE);
+    for (const wchar_t* c : {L"Small", L"Normal", L"Large"}) SendMessageW(size, CB_ADDSTRING, 0, (LPARAM)c);
+    check(L"Next change", 20, 520, 110, ID_OV_COUNTDOWN);
+    check(L"cm/360", 135, 520, 75, ID_OV_CM);
+    check(L"DPI", 215, 520, 55, ID_OV_DPI);
+    check(L"Base", 275, 520, 60, ID_OV_BASE);
+    label(L"", 345, 518, 280, ID_OV_STATUS);
+
+    group(L"Profiles (Logitech)", 8, 562, 630, 60);
+    button(L"Onboard mode", 20, 584, 140, ID_MODE_ONBOARD);
+    button(L"Host mode", 170, 584, 140, ID_MODE_HOST);
+    label(L"", 320, 584, 305, ID_MODE_STATE);
+
+    add(L"BUTTON", L"Show packets (verbose)", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 634, 260, 22, ID_VERBOSE);
+    button(L"Dump HID", 400, 632, 110, ID_DUMP);
+    button(L"Clear", 520, 632, 110, ID_CLEAR);
+    HWND log = add(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL, 8, 664,
+                   630, 130, ID_LOG, WS_EX_CLIENTEDGE);
     SendMessageW(log, WM_SETFONT, (WPARAM)g_mono, TRUE);
     SendMessageW(log, EM_SETLIMITTEXT, 0, 0);  // pas de limite de 32 Ko
 
-    SendMessageW(item(ID_MODE_RANGE), BM_SETCHECK, BST_CHECKED, 0);
+    SendMessageW(item(ID_MODE_VARIATION), BM_SETCHECK, BST_CHECKED, 0);
+    SendMessageW(item(ID_ONLY_KOVAAKS), BM_SETCHECK, BST_CHECKED, 0);
+
+    // Synchronisation KovaaK's : réglages mémorisés (cochée par défaut)
+    g_kv.path = loadSetting(L"KovaaksSettings");
+    bool sync = loadSetting(L"SyncBase", L"1") == L"1";
+    SendMessageW(item(ID_KV_SYNC), BM_SETCHECK, sync ? BST_CHECKED : BST_UNCHECKED, 0);
+    if (!sync) setText(ID_KV_INFO, "Base set manually");
+
+    // Overlay : réglages mémorisés
+    auto setCheck = [](int id, bool on) { SendMessageW(item(id), BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0); };
+    setCheck(ID_OV_SHOW, loadSetting(L"OverlayShow", L"1") == L"1");
+    setCheck(ID_OV_COUNTDOWN, loadSetting(L"OverlayCountdown", L"1") == L"1");
+    setCheck(ID_OV_CM, loadSetting(L"OverlayCm360", L"1") == L"1");
+    setCheck(ID_OV_DPI, loadSetting(L"OverlayDpi", L"1") == L"1");
+    setCheck(ID_OV_BASE, loadSetting(L"OverlayBase", L"0") == L"1");
+    int cornerIdx = _wtoi(loadSetting(L"OverlayCorner", L"1").c_str());
+    int sizeIdx = _wtoi(loadSetting(L"OverlaySize", L"1").c_str());
+    SendMessageW(item(ID_OV_CORNER), CB_SETCURSEL, cornerIdx >= 0 && cornerIdx <= 3 ? cornerIdx : 1, 0);
+    SendMessageW(item(ID_OV_SIZE), CB_SETCURSEL, sizeIdx >= 0 && sizeIdx <= 2 ? sizeIdx : 1, 0);
+    openOverlayShared();
+    if (!RegisterHotKey(g_hwnd, HOTKEY_OVERLAY, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'O'))
+        appendLog("Ctrl+Shift+O is already used by another app: use the checkbox instead.\n");
+    if (!RegisterHotKey(g_hwnd, HOTKEY_SESSION, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F9))
+        appendLog("Ctrl+Shift+F9 is already used by another app: use the Start/Stop button instead.\n");
+
+    SetTimer(g_hwnd, TIMER_KOVAAKS, 1000, nullptr);
     updateControls();
     updateModeFields();
 }
@@ -491,25 +948,33 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_COMMAND: {
             int id = LOWORD(wp);
             if (id == ID_COMBO && HIWORD(wp) == CBN_SELCHANGE) { refreshDescription(); return 0; }
+            if ((id == ID_OV_CORNER || id == ID_OV_SIZE) && HIWORD(wp) == CBN_SELCHANGE) { onOverlayOption(); return 0; }
             if (HIWORD(wp) != BN_CLICKED) break;
             switch (id) {
                 case ID_REFRESH: onRefresh(); break;
                 case ID_GET: onGet(); break;
                 case ID_DPI_SET: onSetDpi(); break;
-                case ID_MODE_RANGE:
+                case ID_KV_SYNC: onSyncToggled(); break;
+                case ID_KV_BROWSE: onBrowseKovaaks(); break;
+                case ID_MODE_VARIATION:
                 case ID_MODE_PERCENT: updateModeFields(); break;
-                case ID_START: onStart(); break;
-                case ID_STOP: onStop(); break;
+                case ID_START: toggleSession(false); break;
                 case ID_CHANGE_NOW: onChangeNow(); break;
                 case ID_MODE_ONBOARD: onMode(true); break;
                 case ID_MODE_HOST: onMode(false); break;
                 case ID_DUMP: onDump(); break;
                 case ID_CLEAR: SetWindowTextW(item(ID_LOG), L""); break;
+                case ID_OV_SHOW:
+                case ID_OV_COUNTDOWN:
+                case ID_OV_CM:
+                case ID_OV_DPI:
+                case ID_OV_BASE: onOverlayOption(); break;
             }
             return 0;
         }
         case WM_TIMER:
             if (wp == TIMER_SESSION) onTimer();
+            if (wp == TIMER_KOVAAKS) { checkKovaaksFile(false); overlayTick(); }
             return 0;
         case WM_APP_LOG: {
             std::unique_ptr<std::string> s(reinterpret_cast<std::string*>(lp));
@@ -535,7 +1000,13 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             DestroyWindow(hwnd);
             return 0;
+        case WM_HOTKEY:
+            if (wp == HOTKEY_OVERLAY) toggleOverlayVisible();
+            if (wp == HOTKEY_SESSION) toggleSession(true);
+            return 0;
         case WM_DESTROY:
+            UnregisterHotKey(hwnd, HOTKEY_OVERLAY);
+            UnregisterHotKey(hwnd, HOTKEY_SESSION);
             PostQuitMessage(0);
             return 0;
     }
@@ -560,22 +1031,29 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     // Tout ce que les backends journalisent arrive dans la zone de journal.
     g_logSink = [](const std::string& s) { postLog(s); };
 
-    WNDCLASSW wc{};
+    // Icône de l'appli (ressource 101 dans app.rc), en grand et en petit format
+    constexpr int IDI_APP = 101;
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = wndProc;
     wc.hInstance = inst;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
-    wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
-    wc.lpszClassName = L"MouseDpiGui";
-    RegisterClassW(&wc);
+    wc.hIcon = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, GetSystemMetrics(SM_CXICON),
+                                 GetSystemMetrics(SM_CYICON), 0);
+    wc.hIconSm = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+                                   GetSystemMetrics(SM_CYSMICON), 0);
+    wc.lpszClassName = L"KvkSensRandomizer";
+    RegisterClassExW(&wc);
 
-    RECT r{0, 0, S(646), S(730)};
+    RECT r{0, 0, S(646), S(802)};
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRect(&r, style, FALSE);
-    HWND hwnd = CreateWindowW(wc.lpszClassName, L"mousedpi — KovaaK's sensitivity randomizer", style, CW_USEDEFAULT,
+    HWND hwnd = CreateWindowW(wc.lpszClassName, L"KvkSensRandomizer — KovaaK's sensitivity randomizer", style, CW_USEDEFAULT,
                               CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
     ShowWindow(hwnd, show);
-    onRefresh();  // détection au démarrage
+    onRefresh();               // détection des souris au démarrage
+    checkKovaaksFile(true);    // lecture de la sensi KovaaK's
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {

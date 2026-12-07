@@ -10,7 +10,7 @@
 //     même en mode embarqué, on ne touche pas au mode ;
 //   - souris via récepteur : il faut passer en mode "hôte" avant d'écrire.
 //     ATTENTION : ce changement de mode est PERSISTANT (la souris ignore ses
-//     profils jusqu'à 'mousedpi mode onboard' ou G HUB).
+//     profils jusqu'à 'kvksens mode onboard' ou G HUB).
 // Même logique que OpenMouse (mouse-protocol, src/drivers/logitech/hidpp.ts).
 #pragma once
 
