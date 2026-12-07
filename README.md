@@ -8,7 +8,7 @@ Randomizes your **KovaaK's sensitivity (cm/360)** at a set interval by changing 
 - Global hotkeys: **Ctrl+Shift+F9** to start/stop, **Ctrl+Shift+O** to show/hide the overlay.
 - Native Windows app (C++17, Win32). No driver to install, no admin rights needed.
 
-> Unofficial community tool, not affiliated with or endorsed by KovaaK's / The Meta.
+> Unofficial community tool, not affiliated with or endorsed by KovaaK's.
 
 ---
 
