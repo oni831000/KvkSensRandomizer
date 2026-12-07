@@ -1,0 +1,13 @@
+{
+  "cmake.useCMakePresets": "always",
+  "cmake.configureOnOpen": true,
+  "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
+  "C_Cpp.default.cppStandard": "c++17",
+  "files.encoding": "utf8",
+
+  // Arguments utilisés par "CMake: Debug" / "CMake: Run Without Debugging" (Ctrl+F5)
+  "cmake.debugConfig": {
+    "args": ["get", "--verbose"],
+    "console": "integratedTerminal"
+  }
+}
