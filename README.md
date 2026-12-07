@@ -50,7 +50,7 @@ Close **G HUB** and the **Pulsar software** first, otherwise they push their own
 2. **Base**: your KovaaK's sensitivity, e.g. 40 cm/360 at 1600 DPI.
    - **Sync base with KovaaK's settings** (on by default): the app finds `PrimaryUserSettings.json` in your Steam libraries and reads your sensitivity, DPI and sensitivity scale from it. Use **Browse...** if it is not found.
    - Every sensitivity scale works (cm/360, Valorant, CS...): the app uses the scale's `IncrementFormula` from `FovSensConfig.json`.
-   - The file is checked every second, so changing your sensitivity in game updates the base without alt-tabbing. During a session, a new pick is made right away from the new base.
+   - The settings folder is watched for changes (`ReadDirectoryChangesW`, no polling), so changing your sensitivity in game updates the base without alt-tabbing. During a session, a new pick is made right away from the new base.
 3. **Variation**:
    - **Variation**: ± X cm/360 around the base (base 40, ±5 → 35 to 45 cm/360).
    - **Percent**: ± X % around the base (base 40, ±10 % → 36 to 44 cm/360).

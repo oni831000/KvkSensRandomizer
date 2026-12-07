@@ -74,8 +74,10 @@ enum : int {
 
 constexpr UINT WM_APP_LOG = WM_APP + 1;   // lParam = std::string*
 constexpr UINT WM_APP_DONE = WM_APP + 2;  // lParam = std::function<void()>*
+constexpr UINT WM_APP_KV_CHANGED = WM_APP + 3;  // le fichier de réglages KovaaK's a été modifié
 constexpr UINT_PTR TIMER_SESSION = 1;
-constexpr UINT_PTR TIMER_KOVAAKS = 2;  // surveillance du fichier de réglages KovaaK's + overlay
+constexpr UINT_PTR TIMER_KOVAAKS = 2;      // 1 s : overlay + recherche de KovaaK's si introuvable
+constexpr UINT_PTR TIMER_KV_DEBOUNCE = 3;  // relecture du fichier peu après une modification
 constexpr int HOTKEY_OVERLAY = 1;      // Ctrl+Shift+O : afficher / masquer l'overlay
 constexpr int HOTKEY_SESSION = 2;      // Ctrl+Shift+F9 : démarrer / arrêter le timer
 #ifndef MOD_NOREPEAT
@@ -113,6 +115,7 @@ struct KovaaksWatch {
     FILETIME lastWrite{};
     ULONGLONG lastSearch = 0;   // dernière recherche automatique (GetTickCount64)
     std::string lastError;
+    int retries = 0;            // relectures après une erreur de lecture
 } g_kv;
 
 // Noms d'exe de KovaaK's : le lanceur Steam "FPSAimTrainer.exe" démarre
@@ -190,19 +193,36 @@ void saveSetting(const wchar_t* key, const std::wstring& value) {
     WritePrivateProfileStringW(L"KvkSensRandomizer", key, value.c_str(), iniPath().c_str());
 }
 
-// Parcourt la liste des processus (doc : "Taking a Snapshot and Viewing Processes").
-bool isKovaaksRunning() {
+// --- Processus KovaaK's ------------------------------------------------------------
+// Une seule capture de la liste des processus toutes les 2 secondes au plus,
+// partagée par la session ("Only while KovaaK's is running") et l'overlay.
+// Doc : "Taking a Snapshot and Viewing Processes" (CreateToolhelp32Snapshot).
+struct ProcessScan {
+    ULONGLONG at = 0;
+    bool kovaaks = false;      // un processus FPSAimTrainer* existe
+    unsigned long gamePid = 0; // PID du processus qui affiche le jeu
+} g_proc;
+
+void refreshProcessScan() {
+    ULONGLONG now = GetTickCount64();
+    if (g_proc.at && now - g_proc.at < 1900) return;
+    g_proc = ProcessScan{};
+    g_proc.at = now;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return false;
+    if (snap == INVALID_HANDLE_VALUE) return;
     PROCESSENTRY32W pe{};
     pe.dwSize = sizeof(pe);
-    bool found = false;
     size_t n = wcslen(KOVAAKS_EXE_PREFIX);
-    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
-        found = _wcsnicmp(pe.szExeFile, KOVAAKS_EXE_PREFIX, n) == 0;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+        if (_wcsnicmp(pe.szExeFile, KOVAAKS_EXE_PREFIX, n) != 0) continue;
+        g_proc.kovaaks = true;
+        if (_wcsicmp(pe.szExeFile, KOVAAKS_GAME_EXE) == 0) g_proc.gamePid = pe.th32ProcessID;
+    }
     CloseHandle(snap);
-    return found;
 }
+
+bool isKovaaksRunning() { refreshProcessScan(); return g_proc.kovaaks; }
+unsigned long kovaaksGamePid() { refreshProcessScan(); return g_proc.gamePid; }
 
 void appendLog(const std::string& text) {
     std::wstring w;
@@ -456,7 +476,7 @@ void overlayTick() {
     writeOverlayData();
     if (!isChecked(ID_OV_SHOW)) { setText(ID_OV_STATUS, "Overlay hidden"); return; }
 
-    unsigned long pid = findProcessId(KOVAAKS_GAME_EXE);
+    unsigned long pid = kovaaksGamePid();
     if (!pid) {
         g_ov.pid = 0;
         setText(ID_OV_STATUS, "Waiting for KovaaK's");
@@ -727,7 +747,74 @@ void onBaseChanged(double cm, int dpi) {
     updateSessionState();
 }
 
-// Vérifie le fichier de réglages (appelé chaque seconde, ou forcé).
+// Surveillance du dossier SaveGames par événement (ReadDirectoryChangesW) :
+// Windows réveille ce thread quand un fichier y est modifié, sans aucune
+// vérification périodique. Le thread prévient la fenêtre par WM_APP_KV_CHANGED.
+// Doc : https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-readdirectorychangesw
+struct KovaaksWatcher {
+    std::thread thread;
+    HANDLE stop = nullptr;
+    std::wstring dir;
+} g_kvWatch;
+
+void stopKovaaksWatcher() {
+    if (g_kvWatch.thread.joinable()) {
+        SetEvent(g_kvWatch.stop);
+        g_kvWatch.thread.join();
+    }
+    g_kvWatch.dir.clear();
+}
+
+void startKovaaksWatcher(const std::wstring& file) {
+    size_t slash = file.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return;
+    std::wstring dir = file.substr(0, slash), name = file.substr(slash + 1);
+    if (g_kvWatch.thread.joinable() && _wcsicmp(dir.c_str(), g_kvWatch.dir.c_str()) == 0) return;  // déjà surveillé
+    stopKovaaksWatcher();
+    if (!g_kvWatch.stop) g_kvWatch.stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ResetEvent(g_kvWatch.stop);
+    g_kvWatch.dir = dir;
+    HANDLE stop = g_kvWatch.stop;
+    HWND target = g_hwnd;
+
+    g_kvWatch.thread = std::thread([dir, name, stop, target] {
+        HANDLE h = CreateFileW(dir.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return;
+        alignas(DWORD) BYTE buffer[16 * 1024];
+        OVERLAPPED ov{};
+        ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        for (;;) {
+            ResetEvent(ov.hEvent);
+            if (!ReadDirectoryChangesW(h, buffer, sizeof(buffer), FALSE,
+                                       FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_FILE_NAME,
+                                       nullptr, &ov, nullptr))
+                break;
+            HANDLE events[2] = {ov.hEvent, stop};
+            if (WaitForMultipleObjects(2, events, FALSE, INFINITE) != WAIT_OBJECT_0) {  // arrêt demandé
+                CancelIo(h);
+                DWORD ignored = 0;
+                GetOverlappedResult(h, &ov, &ignored, TRUE);
+                break;
+            }
+            DWORD bytes = 0;
+            if (!GetOverlappedResult(h, &ov, &bytes, FALSE)) break;
+            bool ourFile = bytes == 0;  // 0 = trop d'événements d'un coup : on relit par sécurité
+            for (auto* info = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(buffer); bytes && !ourFile;) {
+                std::wstring changed(info->FileName, info->FileNameLength / sizeof(wchar_t));
+                ourFile = _wcsicmp(changed.c_str(), name.c_str()) == 0;
+                if (!info->NextEntryOffset) break;
+                info = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(reinterpret_cast<BYTE*>(info) + info->NextEntryOffset);
+            }
+            if (ourFile) PostMessageW(target, WM_APP_KV_CHANGED, 0, 0);
+        }
+        CloseHandle(ov.hEvent);
+        CloseHandle(h);
+    });
+}
+
+// Lit le fichier de réglages : au démarrage, après une modification signalée par
+// le watcher (avec un petit délai), ou quand on change de fichier.
 void checkKovaaksFile(bool force) {
     if (!syncEnabled()) return;
 
@@ -745,6 +832,7 @@ void checkKovaaksFile(bool force) {
         appendLog("KovaaK's settings found: " + narrow(g_kv.path) + "\n");
         force = true;
     }
+    startKovaaksWatcher(g_kv.path);
 
     WIN32_FILE_ATTRIBUTE_DATA attr{};
     if (!GetFileAttributesExW(g_kv.path.c_str(), GetFileExInfoStandard, &attr)) {
@@ -756,14 +844,16 @@ void checkKovaaksFile(bool force) {
 
     KovaaksSens k = readKovaaksSens(g_kv.path);
     if (!k.ok) {
-        // Fichier en cours d'écriture par le jeu ? On réessaiera au prochain changement.
+        // Fichier en cours d'écriture par le jeu ? On réessaie un peu plus tard (5 fois max).
         setText(ID_KV_INFO, "KovaaK's: " + k.error);
         if (k.error != g_kv.lastError) appendLog("KovaaK's settings: " + k.error + "\n");
         g_kv.lastError = k.error;
-        g_kv.lastWrite = {};  // force une relecture à la prochaine seconde
+        g_kv.lastWrite = {};
+        if (g_kv.retries++ < 5) SetTimer(g_hwnd, TIMER_KV_DEBOUNCE, 500, nullptr);
         return;
     }
     g_kv.lastError.clear();
+    g_kv.retries = 0;
     setText(ID_KV_INFO, fmt("KovaaK's: %.4g (%s), %d DPI  ->  %.2f cm/360", k.sens, k.scale.c_str(), k.dpi, k.cm360));
 
     double fieldCm = getNumber(ID_BASE_CM, 0);
@@ -776,8 +866,12 @@ void onSyncToggled() {
     bool on = syncEnabled();
     saveSetting(L"SyncBase", on ? L"1" : L"0");
     updateControls();
-    if (on) checkKovaaksFile(true);
-    else setText(ID_KV_INFO, "Base set manually");
+    if (on) {
+        checkKovaaksFile(true);
+    } else {
+        stopKovaaksWatcher();
+        setText(ID_KV_INFO, "Base set manually");
+    }
 }
 
 void onBrowseKovaaks() {
@@ -974,7 +1068,21 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_TIMER:
             if (wp == TIMER_SESSION) onTimer();
-            if (wp == TIMER_KOVAAKS) { checkKovaaksFile(false); overlayTick(); }
+            if (wp == TIMER_KOVAAKS) {
+                // Le fichier est surveillé par événement : ici on ne fait que chercher
+                // KovaaK's tant qu'il est introuvable (au plus toutes les 10 s).
+                if (syncEnabled() && g_kv.path.empty()) checkKovaaksFile(false);
+                overlayTick();
+            }
+            if (wp == TIMER_KV_DEBOUNCE) {
+                KillTimer(hwnd, TIMER_KV_DEBOUNCE);
+                checkKovaaksFile(false);  // la date de modification évite les relectures inutiles
+            }
+            return 0;
+        case WM_APP_KV_CHANGED:
+            // Le jeu écrit souvent le fichier en plusieurs fois : on attend 200 ms
+            // sans nouvelle modification avant de le relire.
+            SetTimer(hwnd, TIMER_KV_DEBOUNCE, 200, nullptr);
             return 0;
         case WM_APP_LOG: {
             std::unique_ptr<std::string> s(reinterpret_cast<std::string*>(lp));
@@ -1005,6 +1113,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == HOTKEY_SESSION) toggleSession(true);
             return 0;
         case WM_DESTROY:
+            stopKovaaksWatcher();
             UnregisterHotKey(hwnd, HOTKEY_OVERLAY);
             UnregisterHotKey(hwnd, HOTKEY_SESSION);
             PostQuitMessage(0);
