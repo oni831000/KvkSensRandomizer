@@ -62,7 +62,7 @@ enum : int {
     ID_COMBO = 100, ID_REFRESH, ID_DESC,
     ID_GET, ID_STATE, ID_DPI_EDIT, ID_DPI_SET, ID_RANGES,
     ID_KV_SYNC, ID_KV_BROWSE, ID_KV_INFO,
-    ID_BASE_CM, ID_BASE_DPI,
+    ID_GAME, ID_GAME_SENS, ID_GAME_FOV, ID_BASE_CM, ID_BASE_DPI,
     ID_MODE_VARIATION, ID_VARIATION,
     ID_MODE_PERCENT, ID_PERCENT, ID_MIN_CHANGE,
     ID_INTERVAL, ID_START, ID_CHANGE_NOW,
@@ -117,6 +117,18 @@ struct KovaaksWatch {
     std::string lastError;
     int retries = 0;            // relectures après une erreur de lecture
 } g_kv;
+
+// Échelles de sensibilité (liste "Game") et helpers
+std::vector<SensScale> g_scales;
+const SensScale* selectedScale() {
+    if (!g_hwnd) return nullptr;
+    int i = (int)SendMessageW(GetDlgItem(g_hwnd, ID_GAME), CB_GETCURSEL, 0, 0);
+    return i >= 0 && i < (int)g_scales.size() ? &g_scales[i] : nullptr;
+}
+bool selectedScaleUsesFov() {
+    const SensScale* sc = selectedScale();
+    return sc && scaleUsesFov(*sc);
+}
 
 // Noms d'exe de KovaaK's : le lanceur Steam "FPSAimTrainer.exe" démarre
 // "FPSAimTrainer-Win64-Shipping.exe". On cherche donc ce préfixe.
@@ -258,8 +270,11 @@ void updateControls() {
     for (int id : config) EnableWindow(item(id), !busy && !run);
     // Base synchronisée avec KovaaK's : champs remplis automatiquement, donc en lecture seule.
     bool synced = SendMessageW(item(ID_KV_SYNC), BM_GETCHECK, 0, 0) == BST_CHECKED;
-    EnableWindow(item(ID_BASE_CM), !busy && !run && !synced);
-    EnableWindow(item(ID_BASE_DPI), !busy && !run && !synced);
+    bool editable = !busy && !run && !synced;
+    EnableWindow(item(ID_GAME), editable);
+    EnableWindow(item(ID_GAME_SENS), editable);
+    EnableWindow(item(ID_BASE_DPI), editable);
+    EnableWindow(item(ID_GAME_FOV), editable && selectedScaleUsesFov());
     // Un seul bouton qui bascule entre Start et Stop
     EnableWindow(item(ID_START), !busy);
     SetWindowTextW(item(ID_START), run ? L"Stop  (Ctrl+Shift+F9)" : L"Start  (Ctrl+Shift+F9)");
@@ -729,6 +744,60 @@ void onChangeNow() {
 // --- Synchronisation de la base avec KovaaK's -----------------------------------
 bool syncEnabled() { return isChecked(ID_KV_SYNC); }
 
+// --- Base calculée depuis un jeu (synchro désactivée) ----------------------------
+// L'utilisateur choisit son jeu dans la liste des échelles de KovaaK's, saisit sa
+// sensi, ses DPI (et son FOV si la formule en dépend) : on calcule la base en cm/360
+// avec la même formule que KovaaK's.
+bool g_fillingBase = false;  // évite de recalculer pendant qu'on remplit les champs
+
+void selectScaleByName(const std::string& name) {
+    for (size_t i = 0; i < g_scales.size(); ++i)
+        if (g_scales[i].name == name) { SendMessageW(item(ID_GAME), CB_SETCURSEL, i, 0); return; }
+    // Échelle inconnue de la liste (ajoutée récemment dans KovaaK's ?) : on l'ajoute.
+    g_scales.push_back({name, ""});
+    SendMessageW(item(ID_GAME), CB_ADDSTRING, 0, (LPARAM)widen(name).c_str());
+    SendMessageW(item(ID_GAME), CB_SETCURSEL, g_scales.size() - 1, 0);
+}
+
+// Recharge la liste des jeux (échelles) depuis KovaaK's, ou la liste intégrée.
+void loadScaleList() {
+    std::wstring path = g_kv.path.empty() ? findKovaaksSettingsFile() : g_kv.path;
+    bool fromKovaaks = false;
+    std::string current = selectedScale() ? selectedScale()->name : narrow(loadSetting(L"Game", L"cm/360"));
+    g_scales = loadSensScales(path, fromKovaaks);
+    HWND combo = item(ID_GAME);
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    for (const auto& sc : g_scales) SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)widen(sc.name).c_str());
+    g_fillingBase = true;
+    selectScaleByName(current);
+    g_fillingBase = false;
+    if (fromKovaaks) appendLog(fmt("%zu sensitivity scales loaded from KovaaK's\n", g_scales.size()));
+    else appendLog("KovaaK's scale list not found: using a built-in list of games\n");
+}
+
+// Synchro désactivée : calcule la base cm/360 depuis le jeu, la sensi et les DPI saisis.
+void recomputeBaseFromGame() {
+    if (g_fillingBase || syncEnabled()) return;
+    const SensScale* sc = selectedScale();
+    double sens = getNumber(ID_GAME_SENS, 0);
+    double dpi = getNumber(ID_BASE_DPI, 0);
+    double fov = getNumber(ID_GAME_FOV, 103);
+    double cm = sc ? scaleToCm360(*sc, sens, dpi, fov) : std::nan("");
+    if (std::isnan(cm) || cm <= 0) {
+        SetWindowTextW(item(ID_BASE_CM), L"");
+        setText(ID_KV_INFO, "Enter your in-game sensitivity and DPI to compute the base");
+    } else {
+        SetWindowTextW(item(ID_BASE_CM), widen(fmt("%.2f", cm)).c_str());
+        setText(ID_KV_INFO, fmt("%s: %s at %d DPI  ->  %.2f cm/360", sc->name.c_str(), getText(ID_GAME_SENS).c_str(),
+                                (int)dpi, cm));
+    }
+    // Mémorise la saisie pour le prochain lancement
+    if (sc) saveSetting(L"Game", widen(sc->name));
+    saveSetting(L"GameSens", widen(getText(ID_GAME_SENS)));
+    saveSetting(L"GameDpi", widen(getText(ID_BASE_DPI)));
+    saveSetting(L"GameFov", widen(getText(ID_GAME_FOV)));
+}
+
 // La base a changé dans KovaaK's : on met à jour les champs et la session en cours.
 void onBaseChanged(double cm, int dpi) {
     SetWindowTextW(item(ID_BASE_CM), widen(fmt("%.2f", cm)).c_str());
@@ -830,6 +899,7 @@ void checkKovaaksFile(bool force) {
         }
         saveSetting(L"KovaaksSettings", g_kv.path);
         appendLog("KovaaK's settings found: " + narrow(g_kv.path) + "\n");
+        loadScaleList();  // la liste des jeux de KovaaK's devient disponible
         force = true;
     }
     startKovaaksWatcher(g_kv.path);
@@ -854,6 +924,12 @@ void checkKovaaksFile(bool force) {
     }
     g_kv.lastError.clear();
     g_kv.retries = 0;
+    // Remplit aussi le jeu, la sensi et le FOV : ils restent en place si on décoche la synchro.
+    g_fillingBase = true;
+    if (!k.scale.empty()) selectScaleByName(k.scale);
+    SetWindowTextW(item(ID_GAME_SENS), widen(fmt("%.6g", k.sens)).c_str());
+    SetWindowTextW(item(ID_GAME_FOV), widen(fmt("%.6g", k.fov)).c_str());
+    g_fillingBase = false;
     setText(ID_KV_INFO, fmt("KovaaK's: %.4g (%s), %d DPI  ->  %.2f cm/360", k.sens, k.scale.c_str(), k.dpi, k.cm360));
 
     double fieldCm = getNumber(ID_BASE_CM, 0);
@@ -870,7 +946,7 @@ void onSyncToggled() {
         checkKovaaksFile(true);
     } else {
         stopKovaaksWatcher();
-        setText(ID_KV_INFO, "Base set manually");
+        recomputeBaseFromGame();  // base calculée depuis le jeu choisi
     }
 }
 
@@ -887,6 +963,7 @@ void onBrowseKovaaks() {
     if (!GetOpenFileNameW(&ofn)) return;
     g_kv.path = file;
     g_kv.lastWrite = {};
+    loadScaleList();  // la liste des jeux vient du même dossier
     saveSetting(L"KovaaksSettings", g_kv.path);
     appendLog("KovaaK's settings file: " + narrow(g_kv.path) + "\n");
     if (!syncEnabled()) {
@@ -936,69 +1013,77 @@ void createControls() {
     button(L"Apply", 205, 121, 100, ID_DPI_SET);
     label(L"", 20, 150, 605, ID_RANGES);
 
-    group(L"KovaaK's sensitivity (in-game settings stay unchanged)", 8, 190, 630, 270);
+    group(L"KovaaK's sensitivity (in-game settings stay unchanged)", 8, 190, 630, 300);
     add(L"BUTTON", L"Sync base with KovaaK's settings", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 212, 300, 22, ID_KV_SYNC);
     button(L"Browse...", 500, 210, 125, ID_KV_BROWSE);
     label(L"", 20, 236, 605, ID_KV_INFO);
 
-    label(L"Base:", 20, 262, 70);
-    edit(L"40", 95, 262, 55, ID_BASE_CM);
-    label(L"cm/360 at", 157, 262, 60);
-    edit(L"1600", 220, 262, 60, ID_BASE_DPI);
-    label(L"DPI  (same values as in KovaaK's)", 287, 262, 300);
+    // Jeu, sensi en jeu, DPI, FOV -> base en cm/360 (remplis par la synchro si elle est active)
+    label(L"Game:", 20, 262, 45);
+    add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 68, 262, 175, 300, ID_GAME);
+    label(L"Sens:", 252, 262, 36);
+    edit(L"", 290, 262, 65, ID_GAME_SENS);
+    label(L"DPI:", 364, 262, 30);
+    edit(L"1600", 396, 262, 60, ID_BASE_DPI);
+    label(L"FOV:", 465, 262, 32);
+    edit(L"103", 499, 262, 50, ID_GAME_FOV);
 
-    radio(L"Variation:", 20, 292, 72, ID_MODE_VARIATION, true);
-    label(L"±", 98, 292, 12);
-    edit(L"5", 112, 292, 45, ID_VARIATION);
-    label(L"cm/360 around the base", 162, 292, 160);
-    label(L"Min. change:", 335, 292, 85);
-    edit(L"1", 422, 292, 45, ID_MIN_CHANGE);
-    label(L"cm/360 between two picks", 472, 292, 160);
+    label(L"Base:", 20, 292, 45);
+    add(L"EDIT", L"", ES_AUTOHSCROLL | ES_READONLY, 68, 293, 60, 24, ID_BASE_CM, WS_EX_CLIENTEDGE);
+    label(L"cm/360  (computed from the game, sensitivity and DPI above)", 134, 292, 420);
 
-    radio(L"Percent:", 20, 322, 72, ID_MODE_PERCENT, false);
+    radio(L"Variation:", 20, 322, 72, ID_MODE_VARIATION, true);
     label(L"±", 98, 322, 12);
-    edit(L"10", 112, 322, 45, ID_PERCENT);
-    label(L"% around the base", 162, 322, 300);
+    edit(L"5", 112, 322, 45, ID_VARIATION);
+    label(L"cm/360 around the base", 162, 322, 160);
+    label(L"Min. change:", 335, 322, 85);
+    edit(L"1", 422, 322, 45, ID_MIN_CHANGE);
+    label(L"cm/360 between two picks", 472, 322, 160);
 
-    label(L"Every", 20, 352, 70);
-    edit(L"10", 95, 352, 55, ID_INTERVAL);
-    label(L"minutes", 157, 352, 60);
-    button(L"Start  (Ctrl+Shift+F9)", 260, 351, 230, ID_START);
-    button(L"Change now", 500, 351, 125, ID_CHANGE_NOW);
+    radio(L"Percent:", 20, 352, 72, ID_MODE_PERCENT, false);
+    label(L"±", 98, 352, 12);
+    edit(L"10", 112, 352, 45, ID_PERCENT);
+    label(L"% around the base", 162, 352, 300);
+
+    label(L"Every", 20, 382, 70);
+    edit(L"10", 95, 382, 55, ID_INTERVAL);
+    label(L"minutes", 157, 382, 60);
+    button(L"Start  (Ctrl+Shift+F9)", 260, 381, 230, ID_START);
+    button(L"Change now", 500, 381, 125, ID_CHANGE_NOW);
 
     add(L"BUTTON", L"Only while KovaaK's is running (back to base DPI when it closes)",
-        BS_AUTOCHECKBOX | WS_TABSTOP, 20, 382, 500, 22, ID_ONLY_KOVAAKS);
-    label(L"Stopped", 20, 408, 605, ID_SESSION_STATE);
-    label(L"", 20, 432, 605, ID_CM_RESULT);
+        BS_AUTOCHECKBOX | WS_TABSTOP, 20, 412, 500, 22, ID_ONLY_KOVAAKS);
+    label(L"Stopped", 20, 438, 605, ID_SESSION_STATE);
+    label(L"", 20, 462, 605, ID_CM_RESULT);
 
-    group(L"In-game overlay (KovaaK's)", 8, 468, 630, 86);
+    group(L"In-game overlay (KovaaK's)", 8, 498, 630, 86);
     auto check = [](const wchar_t* t, int x, int y, int w, int id) {
         add(L"BUTTON", t, BS_AUTOCHECKBOX | WS_TABSTOP, x, y, w, 22, id);
     };
-    check(L"Show in KovaaK's  (Ctrl+Shift+O)", 20, 490, 250, ID_OV_SHOW);
-    label(L"Corner:", 290, 488, 50);
-    HWND corner = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 343, 488, 115, 200, ID_OV_CORNER);
+    check(L"Show in KovaaK's  (Ctrl+Shift+O)", 20, 520, 250, ID_OV_SHOW);
+    label(L"Corner:", 290, 518, 50);
+    HWND corner = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 343, 518, 115, 200, ID_OV_CORNER);
     for (const wchar_t* c : {L"Top left", L"Top right", L"Bottom left", L"Bottom right"})
         SendMessageW(corner, CB_ADDSTRING, 0, (LPARAM)c);
-    label(L"Size:", 470, 488, 35);
-    HWND size = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 508, 488, 117, 200, ID_OV_SIZE);
+    label(L"Size:", 470, 518, 35);
+    HWND size = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 508, 518, 117, 200, ID_OV_SIZE);
     for (const wchar_t* c : {L"Small", L"Normal", L"Large"}) SendMessageW(size, CB_ADDSTRING, 0, (LPARAM)c);
-    check(L"Next change", 20, 520, 110, ID_OV_COUNTDOWN);
-    check(L"cm/360", 135, 520, 75, ID_OV_CM);
-    check(L"DPI", 215, 520, 55, ID_OV_DPI);
-    check(L"Base", 275, 520, 60, ID_OV_BASE);
-    label(L"", 345, 518, 280, ID_OV_STATUS);
+    check(L"Next change", 20, 550, 110, ID_OV_COUNTDOWN);
+    check(L"cm/360", 135, 550, 75, ID_OV_CM);
+    check(L"DPI", 215, 550, 55, ID_OV_DPI);
+    check(L"Base", 275, 550, 60, ID_OV_BASE);
+    label(L"", 345, 548, 280, ID_OV_STATUS);
 
-    group(L"Profiles (Logitech)", 8, 562, 630, 60);
-    button(L"Onboard mode", 20, 584, 140, ID_MODE_ONBOARD);
-    button(L"Host mode", 170, 584, 140, ID_MODE_HOST);
-    label(L"", 320, 584, 305, ID_MODE_STATE);
+    group(L"Profiles (Logitech)", 8, 592, 630, 60);
+    button(L"Onboard mode", 20, 614, 140, ID_MODE_ONBOARD);
+    button(L"Host mode", 170, 614, 140, ID_MODE_HOST);
+    label(L"", 320, 614, 305, ID_MODE_STATE);
 
-    add(L"BUTTON", L"Show packets (verbose)", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 634, 260, 22, ID_VERBOSE);
-    button(L"Dump HID", 400, 632, 110, ID_DUMP);
-    button(L"Clear", 520, 632, 110, ID_CLEAR);
-    HWND log = add(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL, 8, 664,
-                   630, 130, ID_LOG, WS_EX_CLIENTEDGE);
+    add(L"BUTTON", L"Show packets (verbose)", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 664, 260, 22, ID_VERBOSE);
+    button(L"Dump HID", 400, 662, 110, ID_DUMP);
+    button(L"Clear", 520, 662, 110, ID_CLEAR);
+    HWND log = add(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL, 8, 694,
+                   630, 112, ID_LOG, WS_EX_CLIENTEDGE);
     SendMessageW(log, WM_SETFONT, (WPARAM)g_mono, TRUE);
     SendMessageW(log, EM_SETLIMITTEXT, 0, 0);  // pas de limite de 32 Ko
 
@@ -1009,7 +1094,14 @@ void createControls() {
     g_kv.path = loadSetting(L"KovaaksSettings");
     bool sync = loadSetting(L"SyncBase", L"1") == L"1";
     SendMessageW(item(ID_KV_SYNC), BM_SETCHECK, sync ? BST_CHECKED : BST_UNCHECKED, 0);
-    if (!sync) setText(ID_KV_INFO, "Base set manually");
+    // Jeu / sensi / DPI / FOV mémorisés (utilisés quand la synchro est décochée)
+    g_fillingBase = true;
+    SetWindowTextW(item(ID_GAME_SENS), loadSetting(L"GameSens", L"").c_str());
+    SetWindowTextW(item(ID_BASE_DPI), loadSetting(L"GameDpi", L"1600").c_str());
+    SetWindowTextW(item(ID_GAME_FOV), loadSetting(L"GameFov", L"103").c_str());
+    g_fillingBase = false;
+    loadScaleList();
+    if (!sync) recomputeBaseFromGame();
 
     // Overlay : réglages mémorisés
     auto setCheck = [](int id, bool on) { SendMessageW(item(id), BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0); };
@@ -1043,6 +1135,15 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int id = LOWORD(wp);
             if (id == ID_COMBO && HIWORD(wp) == CBN_SELCHANGE) { refreshDescription(); return 0; }
             if ((id == ID_OV_CORNER || id == ID_OV_SIZE) && HIWORD(wp) == CBN_SELCHANGE) { onOverlayOption(); return 0; }
+            if (id == ID_GAME && HIWORD(wp) == CBN_SELCHANGE) {
+                updateControls();  // le champ FOV n'est actif que si la formule l'utilise
+                recomputeBaseFromGame();
+                return 0;
+            }
+            if ((id == ID_GAME_SENS || id == ID_BASE_DPI || id == ID_GAME_FOV) && HIWORD(wp) == EN_CHANGE) {
+                recomputeBaseFromGame();
+                return 0;
+            }
             if (HIWORD(wp) != BN_CLICKED) break;
             switch (id) {
                 case ID_REFRESH: onRefresh(); break;
@@ -1155,7 +1256,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     wc.lpszClassName = L"KvkSensRandomizer";
     RegisterClassExW(&wc);
 
-    RECT r{0, 0, S(646), S(802)};
+    RECT r{0, 0, S(646), S(814)};
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRect(&r, style, FALSE);
     HWND hwnd = CreateWindowW(wc.lpszClassName, L"KvkSensRandomizer", style, CW_USEDEFAULT,

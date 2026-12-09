@@ -8,7 +8,7 @@ Randomizes your **KovaaK's sensitivity (cm/360)** at a set interval by changing 
 - Global hotkeys: **Ctrl+Shift+F9** to start/stop, **Ctrl+Shift+O** to show/hide the overlay.
 - Native Windows app (C++17, Win32). No driver to install, no admin rights needed.
 
-> Unofficial community tool, not affiliated with or endorsed by KovaaK's / The Meta.
+> Unofficial community tool, not affiliated with or endorsed by KovaaK's.
 
 ---
 
@@ -39,7 +39,7 @@ There is no universal protocol: every brand talks to its mice in its own way. Su
 
 Not supported: Bluetooth connections, old Logitech HID++ 1.0 mice (G500, G700...), mice without adjustable DPI.
 
-Tested on hardware: Pulsar X2N CrazyLight Mini (8K dongle). Other models follow the same protocols but have not been tested yet.
+Tested on hardware: Pulsar X2N CrazyLight Mini (8K dongle) and Logitech G Pro X Superlight (1st gen). Other models use the same protocols but have not been tested yet.
 
 ---
 

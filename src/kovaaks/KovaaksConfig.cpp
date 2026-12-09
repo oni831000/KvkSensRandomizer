@@ -644,3 +644,104 @@ KovaaksSens readKovaaksSens(const std::wstring &settingsPath)
     out.ok = true;
     return out;
 }
+
+// ---------------------------------------------------------------------------
+// Liste des échelles de sensibilité (convertisseur jeu -> cm/360)
+// ---------------------------------------------------------------------------
+namespace
+{
+    // Ajoute à `out` les échelles d'un FovSensConfig*.json (sans doublon de nom).
+    void collectScales(const std::wstring &path, std::vector<SensScale> &out)
+    {
+        std::string err;
+        auto root = parseJsonFile(path, err);
+        if (!root)
+            return;
+        std::vector<const Json *> entries;
+        if (root->type == Json::Array)
+        {
+            for (auto &e : root->arr)
+                entries.push_back(e.get());
+        }
+        else if (root->type == Json::Object)
+        {
+            for (auto &kv : root->obj)
+                if (kv.second->type == Json::Array)
+                    for (auto &e : kv.second->arr)
+                        entries.push_back(e.get());
+        }
+        for (const Json *e : entries)
+        {
+            if (e->type != Json::Object)
+                continue;
+            const Json *name = e->get("ScaleName");
+            const Json *sens = e->get("Sens");
+            const Json *f = sens ? sens->get("IncrementFormula") : nullptr;
+            // Les échelles sans formule de sensi (FOV uniquement) ne servent pas ici.
+            if (!name || name->type != Json::String || !f || f->type != Json::String)
+                continue;
+            bool exists = false;
+            for (const auto &s : out)
+                exists = exists || s.name == name->str;
+            if (!exists)
+                out.push_back({name->str, f->str});
+        }
+    }
+
+    bool isPhysicalScale(const std::string &name)
+    {
+        return name == "cm/360" || name == "in/360";
+    }
+}
+
+std::vector<SensScale> loadSensScales(const std::wstring &settingsPath, bool &fromKovaaks)
+{
+    std::vector<SensScale> scales;
+    fromKovaaks = false;
+    if (!settingsPath.empty())
+    {
+        size_t slash = settingsPath.find_last_of(L"\\/");
+        std::wstring dir = slash == std::wstring::npos ? L"." : settingsPath.substr(0, slash);
+        collectScales(dir + L"\\FovSensConfigPersonal.json", scales);  // les échelles perso d'abord
+        collectScales(dir + L"\\FovSensConfig.json", scales);
+        fromKovaaks = !scales.empty();
+    }
+    if (scales.empty())
+    {
+        // Liste de secours si KovaaK's est introuvable (valeurs de yaw usuelles).
+        scales = {
+            {"Counter-Strike / Source / Apex", "Sens * 0.022"},
+            {"Valorant", "Sens * 0.07"},
+            {"Overwatch", "Sens * 0.0066"},
+        };
+    }
+    // cm/360 et in/360 toujours disponibles, en tête de liste.
+    for (const char *physical : {"in/360", "cm/360"})
+    {
+        bool exists = false;
+        for (const auto &s : scales)
+            exists = exists || s.name == physical;
+        if (!exists)
+            scales.insert(scales.begin(), {physical, ""});
+    }
+    return scales;
+}
+
+double scaleToCm360(const SensScale &scale, double sens, double dpi, double fov)
+{
+    if (!(sens > 0) || !(dpi > 0))
+        return std::nan("");
+    double degPerCount = 0;
+    if (!scale.formula.empty())
+        degPerCount = evalKovaaksFormula(scale.formula, sens, dpi, fov);
+    if (!(degPerCount > 0) && isPhysicalScale(scale.name))
+        return scale.name == "cm/360" ? sens : sens * 2.54;  // la valeur EST la distance pour un 360
+    if (!(degPerCount > 0))
+        return std::nan("");
+    return 360.0 * 2.54 / (dpi * degPerCount);
+}
+
+bool scaleUsesFov(const SensScale &scale)
+{
+    return scale.formula.find("FOV") != std::string::npos;
+}
