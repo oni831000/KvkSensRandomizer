@@ -49,7 +49,15 @@ bool injectDll(unsigned long pid, const std::wstring& dllPath, std::string& erro
     HANDLE process = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
                                      PROCESS_VM_WRITE | PROCESS_VM_READ,
                                  FALSE, pid);
-    if (!process) { error = lastErrorText("OpenProcess"); return false; }
+    if (!process) {
+        if (GetLastError() == ERROR_ACCESS_DENIED)
+            // KovaaK's tourne en administrateur et pas nous : Windows refuse l'accès.
+            error = "access denied: KovaaK's is running as administrator. Start KovaaK's normally, "
+                    "or run KvkSensRandomizer as administrator too";
+        else
+            error = lastErrorText("OpenProcess");
+        return false;
+    }
 
     size_t bytes = (dllPath.size() + 1) * sizeof(wchar_t);
     void* remote = VirtualAllocEx(process, nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
