@@ -66,7 +66,7 @@ Set your base sensitivity (or let the app read it from KovaaK's), choose a varia
 | Setting | Default | Description |
 |---|---|---|
 | Sync base with KovaaK's settings | on | Reads the sensitivity, DPI and sensitivity scale from `PrimaryUserSettings.json`, located automatically through the Steam libraries (*Browse...* otherwise). Any KovaaK's scale is supported through its `IncrementFormula` in `FovSensConfig.json`. The folder is watched for changes, so in-game edits are picked up immediately. |
-| Base | 40 cm/360 @ 1600 DPI | Base sensitivity when sync is off. Must match KovaaK's. |
+| Game / Sens / DPI | cm/360, 1600 DPI | Used when sync is off: pick your game from KovaaK's sensitivity scale list and enter your in-game sensitivity and DPI. The base cm/360 is computed with the same formula as KovaaK's (FOV-dependent scales use the FOV set in KovaaK's, or 103). If KovaaK's is not found, a built-in list (Counter-Strike/Source/Apex, Valorant, Overwatch, cm/360, in/360) is used. |
 | Variation | ±5 cm/360 | Range of the random picks around the base. |
 | Percent | ±10 % | Alternative to *Variation*, relative to the base. |
 | Min. change | 1 cm/360 | Minimum gap between two consecutive picks (0 disables it). |

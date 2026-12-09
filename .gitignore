@@ -1,1 +1,5 @@
 build/
+
+# Archives de release generees localement
+KvkSensRandomizer-v*/
+*.zip
