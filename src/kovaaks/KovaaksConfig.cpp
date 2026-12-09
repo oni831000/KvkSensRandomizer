@@ -5,6 +5,7 @@
 #endif
 #include <windows.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
@@ -715,15 +716,26 @@ std::vector<SensScale> loadSensScales(const std::wstring &settingsPath, bool &fr
             {"Overwatch", "Sens * 0.0066"},
         };
     }
-    // cm/360 et in/360 toujours disponibles, en tête de liste.
-    for (const char *physical : {"in/360", "cm/360"})
+    // Jeux triés par ordre alphabétique (sans tenir compte de la casse),
+    // puis cm/360 et in/360 tout en bas.
+    std::vector<SensScale> physical;
+    for (const char *name : {"cm/360", "in/360"})
     {
-        bool exists = false;
-        for (const auto &s : scales)
-            exists = exists || s.name == physical;
-        if (!exists)
-            scales.insert(scales.begin(), {physical, ""});
+        auto it = std::find_if(scales.begin(), scales.end(), [&](const SensScale &s) { return s.name == name; });
+        if (it != scales.end())
+        {
+            physical.push_back(*it);
+            scales.erase(it);
+        }
+        else
+        {
+            physical.push_back({name, ""});
+        }
     }
+    std::sort(scales.begin(), scales.end(), [](const SensScale &a, const SensScale &b) {
+        return _stricmp(a.name.c_str(), b.name.c_str()) < 0;
+    });
+    scales.insert(scales.end(), physical.begin(), physical.end());
     return scales;
 }
 
