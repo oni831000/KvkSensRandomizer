@@ -15,9 +15,9 @@ Randomizes your **KovaaK's sensitivity (cm/360)** at a set interval by changing 
 ## Requirements
 
 - Windows 10 or 11, x64
-- A supported Logitech or Pulsar mouse (see below), connected by cable or through its receiver
+- A supported Logitech, Pulsar or G-Wolves mouse (see below), connected by cable or through its receiver
 - KovaaK's running on DirectX 11 (default) for the in-game overlay
-- G HUB / Pulsar software closed while the app is running
+- G HUB / Pulsar / G-Wolves software closed while the app is running
 
 No installation, driver or administrator rights required.
 
@@ -36,10 +36,14 @@ There is no universal protocol: every brand talks to its mice in its own way. Su
 | **Logitech** | HID++ 2.0, features `0x2201` / `0x2202` | Most G mice since ~2015 (G Pro, G Pro X Superlight 1/2, G502, G403, G703, G903, G305...), wired or through a Lightspeed/Unifying receiver |
 | **Pulsar** | "report 8" (config memory) | CrazyLight range: X2N, X2, X2H, Xlite, X3 CrazyLight, plus mice on the 4K "Nordic" receiver |
 | **Pulsar** | XS-1 (64-byte feature reports) | X2A v3, X3, X2H mini, 8K dongles |
+| **G-Wolves** | XVI:0 (config memory, report 8) | HTX Ultra, HTX Mini / Asym, HTS Plus / Plus Pro, Lycan, Fenrir Pro / Asym, WARG, and mice on the shared 8K receiver |
+| **G-Wolves** | XVI:1, old and new (64-byte feature reports) | HTS Ultra, HTS Plus / ACE, HTX / ACE, HTXU, HTR / Pro, HT-S2 / Pro, HSK Lite / Plus / Pro (incl. 2.0, ACE), HTM Plus, VUK, Fenrir / Max |
+
+The full list of G-Wolves product IDs is in `src/backends/gwolves/GWolvesProducts.h`. Several models exist under both protocols depending on revision; the app picks the right one from the USB product ID.
 
 Not supported: Bluetooth connections, old Logitech HID++ 1.0 mice (G500, G700...), mice without adjustable DPI.
 
-Tested on hardware: Pulsar X2N CrazyLight Mini (8K dongle) and Logitech G Pro X Superlight (1st gen). Other models use the same protocols but have not been tested yet.
+Tested on hardware: Pulsar X2N CrazyLight Mini (8K dongle), Logitech G Pro X Superlight (1st gen) and G-Wolves HTS Ultra 8K (XVI:1). Other models use the same protocols but have not been tested yet.
 
 ---
 
@@ -51,7 +55,7 @@ With a fixed in-game sensitivity, cm/360 is inversely proportional to the mouse 
 DPI = base DPI × base cm/360 ÷ target cm/360
 ```
 
-Example: 40 cm/360 at 1600 DPI. To get 45 cm/360, the mouse is set to 1600 × 40 ÷ 45 ≈ 1422 DPI, rounded to the nearest value the mouse accepts (1420 on a Pulsar, i.e. 45.07 cm/360).
+Example: 40 cm/360 at 1600 DPI. To get 45 cm/360, the mouse is set to 1600 × 40 ÷ 45 ≈ 1422 DPI, rounded to the nearest value the mouse accepts (1420 on a Pulsar, i.e. 45.07 cm/360; 1400 on a G-Wolves, which uses steps of 50, i.e. 45.71 cm/360).
 
 KovaaK's keeps using the DPI you entered in its settings, so the in-game cm/360 display no longer matches during a session. That is expected.
 
@@ -59,7 +63,7 @@ KovaaK's keeps using the DPI you entered in its settings, so the in-game cm/360 
 
 ## Usage
 
-Set your base sensitivity (or let the app read it from KovaaK's), choose a variation and an interval, then start a session. Close G HUB and the Pulsar software beforehand, as they overwrite the mouse settings.
+Set your base sensitivity (or let the app read it from KovaaK's), choose a variation and an interval, then start a session. Close G HUB and the Pulsar or G-Wolves software beforehand, as they overwrite the mouse settings.
 
 ### Settings
 
@@ -163,6 +167,8 @@ src/
   backends/pulsar/PulsarFlashBackend.* Pulsar CrazyLight / Nordic (config memory, report 0x08)
   backends/pulsar/PulsarModelNames.h   Pulsar model names (CID/MID)
   backends/pulsar/PulsarXs1Backend.*   Pulsar XS-1 (64-byte feature reports)
+  backends/gwolves/GWolvesBackend.*    G-Wolves XVI:0 (report 0x08) and XVI:1 (64-byte feature reports)
+  backends/gwolves/GWolvesProducts.h   G-Wolves model list (PID, protocol family)
   kovaaks/KovaaksConfig.*            Steam/KovaaK's detection, sensitivity reading (JSON + scale formulas)
   overlay/OverlayShared.h            shared memory layout between the app and the DLL
   overlay/OverlayDll.cpp             overlay DLL: Present hook (MinHook) + Dear ImGui
@@ -186,6 +192,10 @@ src/
 
 **Pulsar XS-1** — unnumbered 64-byte feature reports on usage page `0xFFFF`/usage `0x01`: `[00] [command...] [zeros] [checksum lo] [checksum hi]` (16-bit sum of bytes 0..61). `05 82 05` reads the DPI (X at bytes 7-8, Y at 9-10, little-endian), `05 02 05 00 00 01 Xlo Xhi Ylo Yhi` writes it, `08 81 01` reads the battery.
 
+**G-Wolves XVI:0** — same "report 8" packets as Pulsar CrazyLight on usage page `0xFF02`, without the host control command. Command `01` (with 4 random bytes) returns the model ID behind the shared receiver at byte 10. DPI values use the `[v, v, flags, checksum]` encoding with a step of 50, up to 26000.
+
+**G-Wolves XVI:1** — unnumbered 64-byte feature reports on a vendor usage page (`0xFF00`, or `0xFFFF` on the HTS Ultra): `[00] [00] [02] [length] [class] [command] [profile] [data...]`. The reply has a status at byte 0 (`A1` OK, `02` mouse asleep, `A0` receiver only) and echoes the command at byte 5; the host polls `GetFeature` every 20 ms until it does. `01 81 01 07` reads the DPI stage table (X/Y big-endian, 4 bytes per stage from byte 8), `01 82 01` the active stage, `01 01 01 <count> <stages>` writes the table. The old and new firmwares share these frames; only the battery command and the DPI limit (26000 vs 30000) differ.
+
 ### Adding a brand
 
 Each brand is a backend implementing `IMouseBackend` (`src/backends/<brand>/`) with a `detect<Brand>()` function registered in `src/core/BackendRegistry.cpp`. `kvksens dump` lists the HID collections to locate the vendor interface (usage page ≥ `0xFF00`). Protocol references: [OpenMouse mouse-protocol](https://github.com/OpenMouse-Project/mouse-protocol), OpenRGB, libratbag, rivalcfg, or a USBPcap capture of the vendor software.
@@ -204,7 +214,8 @@ If Windows Defender flags a build, submit it as a false positive at https://www.
 
 ## Troubleshooting
 
-- **No compatible mouse**: close G HUB / the Pulsar software, move the mouse to wake it up, click *Search*, enable *Show packets* to see what happens.
+- **No compatible mouse**: close G HUB / the Pulsar or G-Wolves software, move the mouse to wake it up, click *Search*, enable *Show packets* to see what happens.
+- **G-Wolves "mouse is asleep or out of range"**: the receiver answered but the wireless mouse did not. Move it and retry.
 - **Timeouts with a Logitech receiver**: normal for receiver slots with no paired mouse; detection takes 1–2 seconds.
 - **`InvalidArgument` / `OutOfRange` errors**: the mouse refused the value; check the supported DPI values.
 - **Overlay status line**: tells you whether the overlay is active, waiting for a session, or why it failed (e.g. *KovaaK's runs in DX12?*).
@@ -213,7 +224,7 @@ If Windows Defender flags a build, submit it as a false positive at https://www.
 
 ## Credits
 
-- Pulsar protocols and part of the Logitech logic are adapted from [OpenMouse](https://github.com/OpenMouse-Project/mouse-protocol) (AGPL-3.0).
+- Pulsar and G-Wolves protocols and part of the Logitech logic are adapted from [OpenMouse](https://github.com/OpenMouse-Project/mouse-protocol) (AGPL-3.0).
 - HID++ references: [Solaar](https://github.com/pwr-Solaar/Solaar), the Linux kernel (`drivers/hid/hid-logitech-hidpp.c`), [libratbag](https://github.com/libratbag/libratbag).
 - Overlay: [MinHook](https://github.com/TsudaKageyu/minhook) and [Dear ImGui](https://github.com/ocornut/imgui).
 

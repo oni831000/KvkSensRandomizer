@@ -1,5 +1,6 @@
 #include "BackendRegistry.h"
 
+#include "../backends/gwolves/GWolvesBackend.h"
 #include "../backends/logitech/LogitechBackend.h"
 #include "../backends/pulsar/PulsarFlashBackend.h"
 #include "../backends/pulsar/PulsarXs1Backend.h"
@@ -14,6 +15,7 @@ std::vector<std::unique_ptr<IMouseBackend>> detectAllMice() {
     detectLogitech(all);
     detectPulsarFlash(all);  // Pulsar CrazyLight / Nordic (report 8)
     detectPulsar(all);       // Pulsar XS-1 (X2A v3, X3...)
+    detectGWolves(all);      // G-Wolves XVI:0 et XVI:1
 
     return all;
 }

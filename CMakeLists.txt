@@ -21,6 +21,7 @@ add_library(kvksens_core STATIC
     src/backends/logitech/LogitechBackend.cpp
     src/backends/pulsar/PulsarFlashBackend.cpp
     src/backends/pulsar/PulsarXs1Backend.cpp
+    src/backends/gwolves/GWolvesBackend.cpp
     src/measure/RawInputMeter.cpp
     src/kovaaks/KovaaksConfig.cpp
 )
