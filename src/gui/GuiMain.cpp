@@ -62,7 +62,7 @@ enum : int {
     ID_COMBO = 100, ID_REFRESH, ID_DESC,
     ID_GET, ID_STATE, ID_DPI_EDIT, ID_DPI_SET, ID_RANGES,
     ID_KV_SYNC, ID_KV_BROWSE, ID_KV_INFO,
-    ID_GAME, ID_GAME_SENS, ID_GAME_FOV, ID_BASE_CM, ID_BASE_DPI,
+    ID_GAME, ID_GAME_SENS, ID_BASE_CM, ID_BASE_DPI,
     ID_MODE_VARIATION, ID_VARIATION,
     ID_MODE_PERCENT, ID_PERCENT, ID_MIN_CHANGE,
     ID_INTERVAL, ID_START, ID_CHANGE_NOW,
@@ -124,10 +124,6 @@ const SensScale* selectedScale() {
     if (!g_hwnd) return nullptr;
     int i = (int)SendMessageW(GetDlgItem(g_hwnd, ID_GAME), CB_GETCURSEL, 0, 0);
     return i >= 0 && i < (int)g_scales.size() ? &g_scales[i] : nullptr;
-}
-bool selectedScaleUsesFov() {
-    const SensScale* sc = selectedScale();
-    return sc && scaleUsesFov(*sc);
 }
 
 // Noms d'exe de KovaaK's : le lanceur Steam "FPSAimTrainer.exe" démarre
@@ -274,7 +270,6 @@ void updateControls() {
     EnableWindow(item(ID_GAME), editable);
     EnableWindow(item(ID_GAME_SENS), editable);
     EnableWindow(item(ID_BASE_DPI), editable);
-    EnableWindow(item(ID_GAME_FOV), editable && selectedScaleUsesFov());
     // Un seul bouton qui bascule entre Start et Stop
     EnableWindow(item(ID_START), !busy);
     SetWindowTextW(item(ID_START), run ? L"Stop  (Ctrl+Shift+F9)" : L"Start  (Ctrl+Shift+F9)");
@@ -746,9 +741,12 @@ bool syncEnabled() { return isChecked(ID_KV_SYNC); }
 
 // --- Base calculée depuis un jeu (synchro désactivée) ----------------------------
 // L'utilisateur choisit son jeu dans la liste des échelles de KovaaK's, saisit sa
-// sensi, ses DPI (et son FOV si la formule en dépend) : on calcule la base en cm/360
+// sensi et ses DPI : on calcule la base en cm/360
 // avec la même formule que KovaaK's.
 bool g_fillingBase = false;  // évite de recalculer pendant qu'on remplit les champs
+// FOV utilisé par les rares échelles qui en dépendent : celui lu dans KovaaK's,
+// sinon 103 (FOV par défaut de KovaaK's). Pas de champ dans l'interface.
+double g_fov = 103;
 
 void selectScaleByName(const std::string& name) {
     for (size_t i = 0; i < g_scales.size(); ++i)
@@ -781,7 +779,7 @@ void recomputeBaseFromGame() {
     const SensScale* sc = selectedScale();
     double sens = getNumber(ID_GAME_SENS, 0);
     double dpi = getNumber(ID_BASE_DPI, 0);
-    double fov = getNumber(ID_GAME_FOV, 103);
+    double fov = g_fov;
     double cm = sc ? scaleToCm360(*sc, sens, dpi, fov) : std::nan("");
     if (std::isnan(cm) || cm <= 0) {
         SetWindowTextW(item(ID_BASE_CM), L"");
@@ -795,7 +793,6 @@ void recomputeBaseFromGame() {
     if (sc) saveSetting(L"Game", widen(sc->name));
     saveSetting(L"GameSens", widen(getText(ID_GAME_SENS)));
     saveSetting(L"GameDpi", widen(getText(ID_BASE_DPI)));
-    saveSetting(L"GameFov", widen(getText(ID_GAME_FOV)));
 }
 
 // La base a changé dans KovaaK's : on met à jour les champs et la session en cours.
@@ -924,11 +921,11 @@ void checkKovaaksFile(bool force) {
     }
     g_kv.lastError.clear();
     g_kv.retries = 0;
-    // Remplit aussi le jeu, la sensi et le FOV : ils restent en place si on décoche la synchro.
+    // Remplit aussi le jeu et la sensi : ils restent en place si on décoche la synchro.
     g_fillingBase = true;
     if (!k.scale.empty()) selectScaleByName(k.scale);
     SetWindowTextW(item(ID_GAME_SENS), widen(fmt("%.6g", k.sens)).c_str());
-    SetWindowTextW(item(ID_GAME_FOV), widen(fmt("%.6g", k.fov)).c_str());
+    if (k.fov > 0) g_fov = k.fov;
     g_fillingBase = false;
     setText(ID_KV_INFO, fmt("KovaaK's: %.4g (%s), %d DPI  ->  %.2f cm/360", k.sens, k.scale.c_str(), k.dpi, k.cm360));
 
@@ -1018,15 +1015,13 @@ void createControls() {
     button(L"Browse...", 500, 210, 125, ID_KV_BROWSE);
     label(L"", 20, 236, 605, ID_KV_INFO);
 
-    // Jeu, sensi en jeu, DPI, FOV -> base en cm/360 (remplis par la synchro si elle est active)
+    // Jeu, sensi en jeu, DPI -> base en cm/360 (remplis par la synchro si elle est active)
     label(L"Game:", 20, 262, 45);
-    add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 68, 262, 175, 300, ID_GAME);
-    label(L"Sens:", 252, 262, 36);
-    edit(L"", 290, 262, 65, ID_GAME_SENS);
-    label(L"DPI:", 364, 262, 30);
-    edit(L"1600", 396, 262, 60, ID_BASE_DPI);
-    label(L"FOV:", 465, 262, 32);
-    edit(L"103", 499, 262, 50, ID_GAME_FOV);
+    add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 68, 262, 250, 300, ID_GAME);
+    label(L"Sens:", 330, 262, 36);
+    edit(L"", 368, 262, 75, ID_GAME_SENS);
+    label(L"DPI:", 455, 262, 30);
+    edit(L"1600", 487, 262, 70, ID_BASE_DPI);
 
     label(L"Base:", 20, 292, 45);
     add(L"EDIT", L"", ES_AUTOHSCROLL | ES_READONLY, 68, 293, 60, 24, ID_BASE_CM, WS_EX_CLIENTEDGE);
@@ -1094,11 +1089,10 @@ void createControls() {
     g_kv.path = loadSetting(L"KovaaksSettings");
     bool sync = loadSetting(L"SyncBase", L"1") == L"1";
     SendMessageW(item(ID_KV_SYNC), BM_SETCHECK, sync ? BST_CHECKED : BST_UNCHECKED, 0);
-    // Jeu / sensi / DPI / FOV mémorisés (utilisés quand la synchro est décochée)
+    // Jeu / sensi / DPI mémorisés (utilisés quand la synchro est décochée)
     g_fillingBase = true;
     SetWindowTextW(item(ID_GAME_SENS), loadSetting(L"GameSens", L"").c_str());
     SetWindowTextW(item(ID_BASE_DPI), loadSetting(L"GameDpi", L"1600").c_str());
-    SetWindowTextW(item(ID_GAME_FOV), loadSetting(L"GameFov", L"103").c_str());
     g_fillingBase = false;
     loadScaleList();
     if (!sync) recomputeBaseFromGame();
@@ -1136,11 +1130,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (id == ID_COMBO && HIWORD(wp) == CBN_SELCHANGE) { refreshDescription(); return 0; }
             if ((id == ID_OV_CORNER || id == ID_OV_SIZE) && HIWORD(wp) == CBN_SELCHANGE) { onOverlayOption(); return 0; }
             if (id == ID_GAME && HIWORD(wp) == CBN_SELCHANGE) {
-                updateControls();  // le champ FOV n'est actif que si la formule l'utilise
                 recomputeBaseFromGame();
                 return 0;
             }
-            if ((id == ID_GAME_SENS || id == ID_BASE_DPI || id == ID_GAME_FOV) && HIWORD(wp) == EN_CHANGE) {
+            if ((id == ID_GAME_SENS || id == ID_BASE_DPI) && HIWORD(wp) == EN_CHANGE) {
                 recomputeBaseFromGame();
                 return 0;
             }
