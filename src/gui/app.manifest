@@ -5,7 +5,7 @@
      - droits normaux (asInvoker) : l'appli ne demande jamais les droits administrateur ;
      - versions de Windows prises en charge. -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="Oni.KvkSensRandomizer" version="1.0.0.0" processorArchitecture="amd64"/>
+  <assemblyIdentity type="win32" name="Oni.KvkSensRandomizer" version="1.1.0.0" processorArchitecture="amd64"/>
   <description>KvkSensRandomizer - KovaaK's sensitivity randomizer</description>
   <dependency>
     <dependentAssembly>
